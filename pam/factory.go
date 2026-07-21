@@ -30,5 +30,5 @@ func newPamProvider(roleArn string) (*IDaaSPamAwsCredentialsProvider, error) {
 		cfg.DeveloperApiEndpoint,
 		cfg.InstanceId,
 		roleArn,
-	), nil
+	)
 }

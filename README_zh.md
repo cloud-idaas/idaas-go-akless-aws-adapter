@@ -43,6 +43,29 @@ IDaaS（身份即服务）AKless AWS 适配器的 Go SDK —— 通过 IDaaS PAM
 go get github.com/aliyun/idaas-go-akless-aws-adapter
 ```
 
+## 前置准备
+
+本 SDK 依赖 [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-core-sdk)，使用本适配器前需要先完成 IDaaS Core SDK 的初始化。
+
+1. 添加并配置 `idaas-go-core-sdk`，详情参见 [idaas-go-core-sdk README](https://github.com/cloud-idaas/idaas-go-core-sdk/blob/main/README_zh.md)。
+
+2. 在配置文件中，将 `scope` 设置为 IDaaS PAM 内置 scope：
+
+   ```json
+   {
+       "scope": "urn:cloud:idaas:pam|.all"
+   }
+   ```
+
+3. 完成 IDaaS Core SDK 初始化：
+
+   ```go
+   f := factory.GetInstance()
+   if err := f.Initialize(nil); err != nil {
+       log.Fatalf("初始化 IDaaS 失败: %v", err)
+   }
+   ```
+
 ## 快速开始
 
 ```go
@@ -103,12 +126,12 @@ func main() {
 | 方法 | 返回类型 | 描述 |
 |------|----------|------|
 | `Retrieve(ctx)` | `(aws.Credentials, error)` | 实现 `aws.CredentialsProvider` 接口，返回缓存的凭证，过期时自动刷新 |
-| `GetStsCredential()` | `(*AwsStsCredential, error)` | 返回原始 STS 凭证 |
+| `GetStsCredential(ctx)` | `(*AwsStsCredential, error)` | 返回原始 STS 凭证 |
 
 ### 构造函数（高级用法）
 
 ```go
-provider := pam.NewIDaaSPamAwsCredentialsProvider(
+provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
     idaasCredProvider,    // 来自 Core SDK 的 provider.IDaaSCredentialProvider
     "https://your-pam-endpoint.example.com",
     "your-instance-id",
@@ -116,10 +139,17 @@ provider := pam.NewIDaaSPamAwsCredentialsProvider(
 )
 ```
 
+## 环境变量
+
+| 变量 | 描述 |
+|------|------|
+| `CLOUD_IDAAS_CONFIG_PATH` | IDaaS 配置文件路径，默认从当前目录中加载 `cloud_idaas.json` |
+| `IDAAS_CLIENT_SECRET` | IDaaS 认证的客户端密钥，建议通过环境变量传递而非写入配置文件 |
+
 ## 支持与反馈
 
 - **邮箱**：cloudidaas@list.alibaba-inc.com
-- **问题反馈**：如有问题或建议，请提交 Issue
+- **问题反馈**：[提交 Issue](https://github.com/cloud-idaas/idaas-go-akless-aws-adapter/issues)
 
 ## 许可证
 

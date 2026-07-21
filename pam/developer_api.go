@@ -1,13 +1,17 @@
 package pam
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
+
+var httpClient = &http.Client{Timeout: 15 * time.Second}
 
 const (
 	// ObtainAccessCredentialPathTemplate Developer API path for obtaining cloud account role access credentials.
@@ -43,20 +47,19 @@ type cloudAccountRoleAccessCredential struct {
 //
 // Request: GET {endpoint}/v2/{instanceId}/cloudAccountRoles/_/actions/obtainAccessCredential?cloudAccountRoleExternalId={roleArn}
 // Header: Authorization: Bearer {accessToken}
-func ObtainAccessCredential(developerApiEndpoint, instanceId, roleArn, accessToken string) (*AwsStsCredential, error) {
+func ObtainAccessCredential(ctx context.Context, developerApiEndpoint, instanceId, roleArn, accessToken string) (*AwsStsCredential, error) {
 	endpoint := normalizeEndpoint(developerApiEndpoint)
 	path := fmt.Sprintf(ObtainAccessCredentialPathTemplate, instanceId)
-	requestUrl := fmt.Sprintf("%s%s?%s=%s", endpoint, path, QueryParamRoleExternalId, roleArn)
+	requestUrl := fmt.Sprintf("%s%s?%s=%s", endpoint, path, QueryParamRoleExternalId, url.QueryEscape(roleArn))
 
-	req, err := http.NewRequest(http.MethodGet, requestUrl, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestUrl, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to call Developer API: %w", err)
 	}

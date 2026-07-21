@@ -2,6 +2,7 @@ package pam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -28,18 +29,30 @@ func NewIDaaSPamAwsCredentialsProvider(
 	developerApiEndpoint string,
 	instanceId string,
 	roleArn string,
-) *IDaaSPamAwsCredentialsProvider {
+) (*IDaaSPamAwsCredentialsProvider, error) {
+	if idaasCredProvider == nil {
+		return nil, errors.New("idaasCredProvider cannot be nil")
+	}
+	if developerApiEndpoint == "" {
+		return nil, errors.New("developerApiEndpoint cannot be empty")
+	}
+	if instanceId == "" {
+		return nil, errors.New("instanceId cannot be empty")
+	}
+	if roleArn == "" {
+		return nil, errors.New("roleArn cannot be empty")
+	}
 	return &IDaaSPamAwsCredentialsProvider{
 		idaasCredProvider:    idaasCredProvider,
 		developerApiEndpoint: developerApiEndpoint,
 		instanceId:           instanceId,
 		roleArn:              roleArn,
-	}
+	}, nil
 }
 
 // Retrieve implements aws.CredentialsProvider. It returns cached AWS credentials or refreshes them if expired.
 func (p *IDaaSPamAwsCredentialsProvider) Retrieve(ctx context.Context) (aws.Credentials, error) {
-	stsCred, err := p.getStsCredential()
+	stsCred, err := p.getStsCredential(ctx)
 	if err != nil {
 		return aws.Credentials{}, err
 	}
@@ -55,11 +68,11 @@ func (p *IDaaSPamAwsCredentialsProvider) Retrieve(ctx context.Context) (aws.Cred
 }
 
 // GetStsCredential returns the raw AWS STS credential for custom adaptation.
-func (p *IDaaSPamAwsCredentialsProvider) GetStsCredential() (*AwsStsCredential, error) {
-	return p.getStsCredential()
+func (p *IDaaSPamAwsCredentialsProvider) GetStsCredential(ctx context.Context) (*AwsStsCredential, error) {
+	return p.getStsCredential(ctx)
 }
 
-func (p *IDaaSPamAwsCredentialsProvider) getStsCredential() (*AwsStsCredential, error) {
+func (p *IDaaSPamAwsCredentialsProvider) getStsCredential(ctx context.Context) (*AwsStsCredential, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -76,7 +89,7 @@ func (p *IDaaSPamAwsCredentialsProvider) getStsCredential() (*AwsStsCredential, 
 		return nil, fmt.Errorf("IDaaS access token is empty")
 	}
 
-	stsCred, err := ObtainAccessCredential(p.developerApiEndpoint, p.instanceId, p.roleArn, accessToken)
+	stsCred, err := ObtainAccessCredential(ctx, p.developerApiEndpoint, p.instanceId, p.roleArn, accessToken)
 	if err != nil {
 		return nil, fmt.Errorf("failed to obtain access credential: %w", err)
 	}

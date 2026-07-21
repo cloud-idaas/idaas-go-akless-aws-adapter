@@ -43,6 +43,29 @@ Go SDK for IDaaS (Identity as a Service) AKless AWS Adapter — Enables AK-free 
 go get github.com/aliyun/idaas-go-akless-aws-adapter
 ```
 
+## Prerequisites
+
+This SDK depends on [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-core-sdk). You need to complete the IDaaS Core SDK initialization before using this adapter.
+
+1. Add and configure `idaas-go-core-sdk`, refer to [idaas-go-core-sdk README](https://github.com/cloud-idaas/idaas-go-core-sdk/blob/main/README.md) for details.
+
+2. In the configuration file, set the `scope` to the IDaaS built-in scope for PAM:
+
+   ```json
+   {
+       "scope": "urn:cloud:idaas:pam|.all"
+   }
+   ```
+
+3. Complete the IDaaS Core SDK initialization:
+
+   ```go
+   f := factory.GetInstance()
+   if err := f.Initialize(nil); err != nil {
+       log.Fatalf("Failed to initialize IDaaS: %v", err)
+   }
+   ```
+
 ## Quick Start
 
 ```go
@@ -103,12 +126,12 @@ func main() {
 | Method | Return Type | Description |
 |--------|-------------|-------------|
 | `Retrieve(ctx)` | `(aws.Credentials, error)` | Implements `aws.CredentialsProvider`. Returns cached credentials, auto-refreshes if expired |
-| `GetStsCredential()` | `(*AwsStsCredential, error)` | Returns the raw STS credential for custom use |
+| `GetStsCredential(ctx)` | `(*AwsStsCredential, error)` | Returns the raw STS credential for custom use |
 
 ### Constructor (Advanced)
 
 ```go
-provider := pam.NewIDaaSPamAwsCredentialsProvider(
+provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
     idaasCredProvider,    // provider.IDaaSCredentialProvider from Core SDK
     "https://your-pam-endpoint.example.com",
     "your-instance-id",
@@ -116,10 +139,17 @@ provider := pam.NewIDaaSPamAwsCredentialsProvider(
 )
 ```
 
+## Environment Variables
+
+| Variable | Description |
+|----------|-------------|
+| `CLOUD_IDAAS_CONFIG_PATH` | Path to the IDaaS configuration file. Defaults to `cloud_idaas.json` in the current directory |
+| `IDAAS_CLIENT_SECRET` | Client secret for IDaaS authentication. Recommended over storing secrets in the config file |
+
 ## Support and Feedback
 
 - **Email**: cloudidaas@list.alibaba-inc.com
-- **Issues**: Please submit an Issue for questions or suggestions
+- **Issues**: [Submit an Issue](https://github.com/cloud-idaas/idaas-go-akless-aws-adapter/issues)
 
 ## License
 
