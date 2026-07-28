@@ -60,8 +60,16 @@ This SDK depends on [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-
 3. Complete the IDaaS Core SDK initialization:
 
    ```go
-   f := factory.GetInstance()
-   if err := f.Initialize(nil); err != nil {
+   import (
+       idaasconfig "github.com/aliyun/idaas-go-core-sdk/config"
+       "github.com/aliyun/idaas-go-core-sdk/factory"
+   )
+
+   cfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
+   if err != nil {
+       log.Fatalf("Failed to load IDaaS config: %v", err)
+   }
+   if err := factory.GetInstance().Initialize(cfg); err != nil {
        log.Fatalf("Failed to initialize IDaaS: %v", err)
    }
    ```
@@ -77,15 +85,19 @@ import (
     "log"
 
     "github.com/aliyun/idaas-go-akless-aws-adapter/pam"
+    idaasconfig "github.com/aliyun/idaas-go-core-sdk/config"
     "github.com/aliyun/idaas-go-core-sdk/factory"
-    "github.com/aws/aws-sdk-go-v2/config"
+    awsconfig "github.com/aws/aws-sdk-go-v2/config"
     "github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func main() {
     // 1. Initialize IDaaS Core SDK
-    f := factory.GetInstance()
-    if err := f.Initialize(nil); err != nil {
+    idaasCfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
+    if err != nil {
+        log.Fatalf("Failed to load IDaaS config: %v", err)
+    }
+    if err := factory.GetInstance().Initialize(idaasCfg); err != nil {
         log.Fatalf("Failed to initialize IDaaS: %v", err)
     }
 
@@ -96,9 +108,9 @@ func main() {
     }
 
     // 3. Create AWS SDK config with IDaaS credentials
-    cfg, err := config.LoadDefaultConfig(context.TODO(),
-        config.WithCredentialsProvider(awsProvider),
-        config.WithRegion("us-east-1"),
+    cfg, err := awsconfig.LoadDefaultConfig(context.TODO(),
+        awsconfig.WithCredentialsProvider(awsProvider),
+        awsconfig.WithRegion("us-east-1"),
     )
     if err != nil {
         log.Fatalf("Failed to load config: %v", err)

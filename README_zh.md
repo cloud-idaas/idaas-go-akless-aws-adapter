@@ -60,8 +60,16 @@ go get github.com/aliyun/idaas-go-akless-aws-adapter
 3. 完成 IDaaS Core SDK 初始化：
 
    ```go
-   f := factory.GetInstance()
-   if err := f.Initialize(nil); err != nil {
+   import (
+       idaasconfig "github.com/aliyun/idaas-go-core-sdk/config"
+       "github.com/aliyun/idaas-go-core-sdk/factory"
+   )
+
+   cfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
+   if err != nil {
+       log.Fatalf("加载 IDaaS 配置失败: %v", err)
+   }
+   if err := factory.GetInstance().Initialize(cfg); err != nil {
        log.Fatalf("初始化 IDaaS 失败: %v", err)
    }
    ```
@@ -77,15 +85,19 @@ import (
     "log"
 
     "github.com/aliyun/idaas-go-akless-aws-adapter/pam"
+    idaasconfig "github.com/aliyun/idaas-go-core-sdk/config"
     "github.com/aliyun/idaas-go-core-sdk/factory"
-    "github.com/aws/aws-sdk-go-v2/config"
+    awsconfig "github.com/aws/aws-sdk-go-v2/config"
     "github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func main() {
     // 1. 初始化 IDaaS Core SDK
-    f := factory.GetInstance()
-    if err := f.Initialize(nil); err != nil {
+    idaasCfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
+    if err != nil {
+        log.Fatalf("加载 IDaaS 配置失败: %v", err)
+    }
+    if err := factory.GetInstance().Initialize(idaasCfg); err != nil {
         log.Fatalf("初始化 IDaaS 失败: %v", err)
     }
 
@@ -96,9 +108,9 @@ func main() {
     }
 
     // 3. 创建 AWS SDK 配置
-    cfg, err := config.LoadDefaultConfig(context.TODO(),
-        config.WithCredentialsProvider(awsProvider),
-        config.WithRegion("us-east-1"),
+    cfg, err := awsconfig.LoadDefaultConfig(context.TODO(),
+        awsconfig.WithCredentialsProvider(awsProvider),
+        awsconfig.WithRegion("us-east-1"),
     )
     if err != nil {
         log.Fatalf("加载 AWS 配置失败: %v", err)
