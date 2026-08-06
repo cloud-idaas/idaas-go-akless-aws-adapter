@@ -21,26 +21,27 @@ Go SDK for IDaaS (Identity as a Service) AKless AWS Adapter — Enables AK-free 
 1. The IDaaS Core SDK obtains an **OIDC Token** via machine-to-machine authentication
 2. This adapter sends the OIDC Token to the **PAM Developer API** to obtain AWS STS temporary credentials
 3. The temporary credentials are used to authenticate with **AWS services** (S3, DynamoDB, Lambda, EC2, SQS, etc.)
-4. Credentials are **automatically cached and refreshed** before expiration (3-minute proactive buffer)
+4. Credentials are **automatically cached and refreshed** before expiration (dynamic prefetch at 1/3 remaining lifetime)
 
 ## Features
 
 - **AK-free Authentication**: Uses OIDC Token to obtain AWS STS temporary credentials via IDaaS PAM
 - **AWS SDK Compatible**: Implements `aws.CredentialsProvider` interface, can be used directly with all AWS SDK Go v2 service clients
-- **Automatic Credential Refresh**: Built-in credential caching with proactive refresh before expiration
+- **Automatic Credential Refresh**: Built-in credential caching via Core SDK `CachedResultSupplier` with dynamic prefetch
+- **Customizable Timeouts**: Supports separate connect and read timeout configuration
 - **Simple Integration**: Factory function provides one-line creation of credential providers
 
 ## Requirements
 
 - Go >= 1.25
 - Dependencies:
-  - github.com/aliyun/idaas-go-core-sdk
+  - github.com/cloud-idaas/idaas-go-core-sdk
   - github.com/aws/aws-sdk-go-v2
 
 ## Installation
 
 ```bash
-go get github.com/aliyun/idaas-go-akless-aws-adapter
+go get github.com/cloud-idaas/idaas-go-akless-aws-adapter
 ```
 
 ## Prerequisites
@@ -61,8 +62,8 @@ This SDK depends on [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-
 
    ```go
    import (
-       idaasconfig "github.com/aliyun/idaas-go-core-sdk/config"
-       "github.com/aliyun/idaas-go-core-sdk/factory"
+       idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
+       "github.com/cloud-idaas/idaas-go-core-sdk/factory"
    )
 
    cfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
@@ -84,9 +85,9 @@ import (
     "fmt"
     "log"
 
-    "github.com/aliyun/idaas-go-akless-aws-adapter/pam"
-    idaasconfig "github.com/aliyun/idaas-go-core-sdk/config"
-    "github.com/aliyun/idaas-go-core-sdk/factory"
+    "github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam"
+    idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
+    "github.com/cloud-idaas/idaas-go-core-sdk/factory"
     awsconfig "github.com/aws/aws-sdk-go-v2/config"
     "github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -138,16 +139,24 @@ func main() {
 | Method | Return Type | Description |
 |--------|-------------|-------------|
 | `Retrieve(ctx)` | `(aws.Credentials, error)` | Implements `aws.CredentialsProvider`. Returns cached credentials, auto-refreshes if expired |
-| `GetStsCredential(ctx)` | `(*AwsStsCredential, error)` | Returns the raw STS credential for custom use |
+| `GetCredentials()` | `(*domain.AwsStsCredential, error)` | Returns the raw STS credential for custom use |
+| `GetRoleArn()` | `string` | Returns the configured role ARN |
+| `GetOIDCToken()` | `string` | Returns the last used OIDC token |
+| `GetIdaasInstanceId()` | `string` | Returns the IDaaS instance ID |
+| `GetDeveloperApiEndpoint()` | `string` | Returns the Developer API endpoint |
+| `GetConnectTimeout()` | `int` | Returns the connect timeout (ms) |
+| `GetReadTimeout()` | `int` | Returns the read timeout (ms) |
 
 ### Constructor (Advanced)
 
 ```go
 provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
-    idaasCredProvider,    // provider.IDaaSCredentialProvider from Core SDK
-    "https://your-pam-endpoint.example.com",
-    "your-instance-id",
-    "your-role-arn",
+    pam.WithOidcTokenProvider(oidcTokenProvider),
+    pam.WithDeveloperApiEndpoint("https://your-pam-endpoint.example.com"),
+    pam.WithIdaasInstanceId("your-instance-id"),
+    pam.WithRoleArn("your-role-arn"),
+    pam.WithConnectTimeout(5000),  // optional, default 5000ms
+    pam.WithReadTimeout(10000),    // optional, default 10000ms
 )
 ```
 
