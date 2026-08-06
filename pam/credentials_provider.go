@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	adapterconstants "github.com/cloud-idaas/idaas-go-akless-aws-adapter/constants"
 	"github.com/cloud-idaas/idaas-go-akless-aws-adapter/domain"
+
 	"github.com/cloud-idaas/idaas-go-core-sdk/cache"
 	sdkconstants "github.com/cloud-idaas/idaas-go-core-sdk/constants"
 	sdkdomain "github.com/cloud-idaas/idaas-go-core-sdk/domain"
@@ -17,6 +19,7 @@ import (
 	sdkerrors "github.com/cloud-idaas/idaas-go-core-sdk/errors"
 	sdkhttp "github.com/cloud-idaas/idaas-go-core-sdk/http"
 	"github.com/cloud-idaas/idaas-go-core-sdk/provider"
+
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
@@ -27,7 +30,7 @@ const (
 
 type IDaaSPamAwsCredentialsProvider struct {
 	roleArn              string
-	oidcToken            string
+	oidcToken            atomic.Value
 	oidcTokenProvider    provider.OidcTokenProvider
 	connectTimeout       int
 	readTimeout          int
@@ -156,7 +159,7 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential() (*cache.RefreshResu
 	if err != nil {
 		return nil, sdkerrors.NewCredentialError("OidcTokenError", "failed to get OIDC token", err)
 	}
-	p.oidcToken = token
+	p.oidcToken.Store(token)
 
 	queryParams := url.Values{}
 	queryParams.Set(adapterconstants.CloudAccountRoleExternalId, p.roleArn)
@@ -231,7 +234,10 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential() (*cache.RefreshResu
 
 	now := time.Now()
 	expiresIn := expiration.Sub(now)
-	prefetchTime := expiration.Add(-expiresIn / 3)
+	prefetchTime := now
+	if expiresIn > 0 {
+		prefetchTime = expiration.Add(-expiresIn / 3)
+	}
 
 	credential := &domain.AwsStsCredential{
 		AccessKeyId:    accessKeyId,
@@ -279,7 +285,10 @@ func (p *IDaaSPamAwsCredentialsProvider) GetRoleArn() string {
 }
 
 func (p *IDaaSPamAwsCredentialsProvider) GetOIDCToken() string {
-	return p.oidcToken
+	if v := p.oidcToken.Load(); v != nil {
+		return v.(string)
+	}
+	return ""
 }
 
 func (p *IDaaSPamAwsCredentialsProvider) GetIdaasInstanceId() string {
