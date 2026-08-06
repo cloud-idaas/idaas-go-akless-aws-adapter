@@ -21,26 +21,27 @@ IDaaS（身份即服务）AKless AWS 适配器的 Go SDK —— 通过 IDaaS PAM
 1. IDaaS Core SDK 通过机器对机器认证获取 **OIDC Token**
 2. 本适配器将 OIDC Token 发送到 **PAM Developer API** 获取 AWS STS 临时凭证
 3. 临时凭证用于 **AWS 服务** 认证（S3、DynamoDB、Lambda、EC2、SQS 等）
-4. 凭证在过期前 **自动缓存和刷新**（3 分钟提前刷新缓冲）
+4. 凭证在过期前 **自动缓存和刷新**（动态预取，剩余有效期的 1/3 时触发）
 
 ## 功能特性
 
 - **免 AK 认证**：使用 OIDC Token 通过 IDaaS PAM 获取 AWS STS 临时凭证
 - **AWS SDK 兼容**：实现 `aws.CredentialsProvider` 接口，可直接用于所有 AWS SDK Go v2 服务客户端
-- **自动凭证刷新**：内置凭证缓存，过期前主动刷新
+- **自动凭证刷新**：基于 Core SDK `CachedResultSupplier` 的内置凭证缓存，动态预取刷新
+- **可自定义超时**：支持独立配置连接超时和读取超时
 - **简单集成**：工厂函数一行代码创建凭证提供器
 
 ## 环境要求
 
 - Go >= 1.25
 - 依赖：
-  - github.com/aliyun/idaas-go-core-sdk
+  - github.com/cloud-idaas/idaas-go-core-sdk
   - github.com/aws/aws-sdk-go-v2
 
 ## 安装
 
 ```bash
-go get github.com/aliyun/idaas-go-akless-aws-adapter
+go get github.com/cloud-idaas/idaas-go-akless-aws-adapter
 ```
 
 ## 前置准备
@@ -61,8 +62,8 @@ go get github.com/aliyun/idaas-go-akless-aws-adapter
 
    ```go
    import (
-       idaasconfig "github.com/aliyun/idaas-go-core-sdk/config"
-       "github.com/aliyun/idaas-go-core-sdk/factory"
+       idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
+       "github.com/cloud-idaas/idaas-go-core-sdk/factory"
    )
 
    cfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
@@ -84,9 +85,9 @@ import (
     "fmt"
     "log"
 
-    "github.com/aliyun/idaas-go-akless-aws-adapter/pam"
-    idaasconfig "github.com/aliyun/idaas-go-core-sdk/config"
-    "github.com/aliyun/idaas-go-core-sdk/factory"
+    "github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam"
+    idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
+    "github.com/cloud-idaas/idaas-go-core-sdk/factory"
     awsconfig "github.com/aws/aws-sdk-go-v2/config"
     "github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -138,16 +139,24 @@ func main() {
 | 方法 | 返回类型 | 描述 |
 |------|----------|------|
 | `Retrieve(ctx)` | `(aws.Credentials, error)` | 实现 `aws.CredentialsProvider` 接口，返回缓存的凭证，过期时自动刷新 |
-| `GetStsCredential(ctx)` | `(*AwsStsCredential, error)` | 返回原始 STS 凭证 |
+| `GetCredentials()` | `(*domain.AwsStsCredential, error)` | 返回原始 STS 凭证 |
+| `GetRoleArn()` | `string` | 返回配置的角色 ARN |
+| `GetOIDCToken()` | `string` | 返回最近使用的 OIDC Token |
+| `GetIdaasInstanceId()` | `string` | 返回 IDaaS 实例 ID |
+| `GetDeveloperApiEndpoint()` | `string` | 返回 Developer API 端点 |
+| `GetConnectTimeout()` | `int` | 返回连接超时时间（毫秒） |
+| `GetReadTimeout()` | `int` | 返回读取超时时间（毫秒） |
 
 ### 构造函数（高级用法）
 
 ```go
 provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
-    idaasCredProvider,    // 来自 Core SDK 的 provider.IDaaSCredentialProvider
-    "https://your-pam-endpoint.example.com",
-    "your-instance-id",
-    "your-role-arn",
+    pam.WithOidcTokenProvider(oidcTokenProvider),
+    pam.WithDeveloperApiEndpoint("https://your-pam-endpoint.example.com"),
+    pam.WithIdaasInstanceId("your-instance-id"),
+    pam.WithRoleArn("your-role-arn"),
+    pam.WithConnectTimeout(5000),  // 可选，默认 5000ms
+    pam.WithReadTimeout(10000),    // 可选，默认 10000ms
 )
 ```
 

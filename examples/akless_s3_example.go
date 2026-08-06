@@ -12,9 +12,9 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/aliyun/idaas-go-akless-aws-adapter/pam"
-	idaasconfig "github.com/aliyun/idaas-go-core-sdk/config"
-	"github.com/aliyun/idaas-go-core-sdk/factory"
+	"github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam"
+	idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
+	"github.com/cloud-idaas/idaas-go-core-sdk/factory"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
