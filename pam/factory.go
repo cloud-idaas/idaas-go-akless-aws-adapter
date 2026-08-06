@@ -2,21 +2,22 @@ package pam
 
 import (
 	"github.com/aliyun/idaas-go-core-sdk/factory"
+	"github.com/aliyun/idaas-go-core-sdk/provider"
 )
 
-// NewAwsCredentialsProvider is a convenience factory that creates an IDaaSPamAwsCredentialsProvider
-// using configuration from the IDaaS Core SDK singleton factory.
-//
-// The factory must be initialized before calling this function
-// (e.g., factory.GetInstance().Initialize(cfg)).
-//
-// Since aws.CredentialsProvider.Retrieve() returns an error, no preflight check is needed —
-// configuration errors will surface on the first Retrieve() call.
-func NewAwsCredentialsProvider(roleArn string) (*IDaaSPamAwsCredentialsProvider, error) {
-	return newPamProvider(roleArn)
+type oidcTokenAdapter struct {
+	credProvider provider.IDaaSCredentialProvider
 }
 
-func newPamProvider(roleArn string) (*IDaaSPamAwsCredentialsProvider, error) {
+func (a *oidcTokenAdapter) GetOidcToken() (string, error) {
+	cred, err := a.credProvider.GetCredential()
+	if err != nil {
+		return "", err
+	}
+	return cred.GetAccessToken(), nil
+}
+
+func NewAwsCredentialsProvider(roleArn string) (*IDaaSPamAwsCredentialsProvider, error) {
 	f := factory.GetInstance()
 	cfg := f.GetConfig()
 
@@ -26,9 +27,9 @@ func newPamProvider(roleArn string) (*IDaaSPamAwsCredentialsProvider, error) {
 	}
 
 	return NewIDaaSPamAwsCredentialsProvider(
-		credProvider,
-		cfg.DeveloperApiEndpoint,
-		cfg.InstanceId,
-		roleArn,
+		WithOidcTokenProvider(&oidcTokenAdapter{credProvider: credProvider}),
+		WithDeveloperApiEndpoint(cfg.DeveloperApiEndpoint),
+		WithIdaasInstanceId(cfg.InstanceId),
+		WithRoleArn(roleArn),
 	)
 }
