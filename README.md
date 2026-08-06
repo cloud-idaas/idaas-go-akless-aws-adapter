@@ -103,7 +103,7 @@ func main() {
     }
 
     // 2. Create AWS credentials provider
-    awsProvider, err := pam.NewAwsCredentialsProvider("your-role-arn")
+    awsProvider, err := pam.GetAwsCredentialsProvider("your-role-arn")
     if err != nil {
         log.Fatalf("Failed to create provider: %v", err)
     }
@@ -132,7 +132,7 @@ func main() {
 
 | Function | Return Type | Description |
 |----------|-------------|-------------|
-| `pam.NewAwsCredentialsProvider(roleArn)` | `(*IDaaSPamAwsCredentialsProvider, error)` | Creates a provider using Core SDK Factory configuration |
+| `pam.GetAwsCredentialsProvider(roleArn)` | `(*IDaaSPamAwsCredentialsProvider, error)` | Creates a provider using Core SDK Factory configuration |
 
 ### IDaaSPamAwsCredentialsProvider
 

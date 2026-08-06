@@ -17,7 +17,7 @@ func (a *oidcTokenAdapter) GetOidcToken() (string, error) {
 	return cred.GetAccessToken(), nil
 }
 
-func NewAwsCredentialsProvider(roleArn string) (*IDaaSPamAwsCredentialsProvider, error) {
+func GetAwsCredentialsProvider(roleArn string) (*IDaaSPamAwsCredentialsProvider, error) {
 	f := factory.GetInstance()
 	cfg := f.GetConfig()
 

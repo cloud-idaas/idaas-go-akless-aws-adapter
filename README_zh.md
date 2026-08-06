@@ -103,7 +103,7 @@ func main() {
     }
 
     // 2. 创建 AWS 凭证提供器
-    awsProvider, err := pam.NewAwsCredentialsProvider("your-role-arn")
+    awsProvider, err := pam.GetAwsCredentialsProvider("your-role-arn")
     if err != nil {
         log.Fatalf("创建凭证提供器失败: %v", err)
     }
@@ -132,7 +132,7 @@ func main() {
 
 | 函数 | 返回类型 | 描述 |
 |------|----------|------|
-| `pam.NewAwsCredentialsProvider(roleArn)` | `(*IDaaSPamAwsCredentialsProvider, error)` | 使用 Core SDK 工厂配置创建凭证提供器 |
+| `pam.GetAwsCredentialsProvider(roleArn)` | `(*IDaaSPamAwsCredentialsProvider, error)` | 使用 Core SDK 工厂配置创建凭证提供器 |
 
 ### IDaaSPamAwsCredentialsProvider
 
