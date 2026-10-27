@@ -1,0 +1,14 @@
+{
+    "idaasInstanceId": "idaas_your_instance_id",
+    "clientId": "app_your_client_id",
+    "issuer": "https://your-tenant.aliyunidaas.com/api/v2/iauths_system/oauth2",
+    "tokenEndpoint": "https://your-tenant.aliyunidaas.com/api/v2/iauths_system/oauth2/token",
+    "scope": "urn:cloud:idaas:pam|.all",
+    "openApiEndpoint": "https://eiam.cn-hangzhou.aliyuncs.com",
+    "developerApiEndpoint": "https://eiam-developerapi.cn-hangzhou.aliyuncs.com",
+    "authnConfiguration": {
+        "identityType": "CLIENT",
+        "authnMethod": "CLIENT_SECRET_POST",
+        "clientSecretEnvVarName": "IDAAS_CLIENT_SECRET"
+    }
+}
