@@ -14,6 +14,7 @@ import (
 	"github.com/cloud-idaas/idaas-go-akless-aws-adapter/domain"
 
 	"github.com/cloud-idaas/idaas-go-core-sdk/cache"
+	"github.com/cloud-idaas/idaas-go-core-sdk/config"
 	sdkconstants "github.com/cloud-idaas/idaas-go-core-sdk/constants"
 	sdkdomain "github.com/cloud-idaas/idaas-go-core-sdk/domain"
 	"github.com/cloud-idaas/idaas-go-core-sdk/enums"
@@ -39,18 +40,20 @@ type IDaaSPamAwsCredentialsProvider struct {
 	developerApiEndpoint string
 	developerApiPath     string
 	httpClient           sdkhttp.HttpClient
+	userAgent            string
 	supplier             *cache.CachedResultSupplier[*domain.AwsStsCredential]
 }
 
 type CredentialsProviderOption func(*credentialsProviderConfig)
 
 type credentialsProviderConfig struct {
-	developerApiEndpoint string
-	idaasInstanceId      string
-	oidcTokenProvider    provider.OidcTokenProvider
-	roleArn              string
-	connectTimeout       int
-	readTimeout          int
+	userAgentConfiguration *config.HttpConfiguration
+	developerApiEndpoint   string
+	idaasInstanceId        string
+	oidcTokenProvider      provider.OidcTokenProvider
+	roleArn                string
+	connectTimeout         int
+	readTimeout            int
 }
 
 func WithDeveloperApiEndpoint(endpoint string) CredentialsProviderOption {
@@ -111,7 +114,12 @@ func NewIDaaSPamAwsCredentialsProvider(opts ...CredentialsProviderOption) (*IDaa
 		return nil, sdkerrors.NewCredentialError("InvalidParameter", "developerApiEndpoint cannot be empty", nil)
 	}
 
+	userAgent, err := sdkhttp.BuildUserAgentWithModule(cfg.userAgentConfiguration, adapterModulePath, sdkVersion)
+	if err != nil {
+		return nil, err
+	}
 	p := &IDaaSPamAwsCredentialsProvider{
+		userAgent:            userAgent,
 		roleArn:              cfg.roleArn,
 		oidcTokenProvider:    cfg.oidcTokenProvider,
 		connectTimeout:       cfg.connectTimeout,
@@ -136,19 +144,6 @@ func (p *IDaaSPamAwsCredentialsProvider) Retrieve(ctx context.Context) (aws.Cred
 	if err != nil {
 		return aws.Credentials{}, err
 	}
-	// 防御:Core SDK beta.1 在刷新失败且缓存处于 stale 窗口时会带 ErrStaleCredentialReturned
-	// 返回旧值,GetCredentialsWithContext 会吞掉该错误降级返回 stale 凭证。若该 stale 凭证的
-	// Expiration 已过去,把它当作 CanExpire:true 的可用凭证交还 AWS SDK 会导致
-	// aws.CredentialsCache 看到 Expired()==true 后立即重新调用 Retrieve,而 Core SDK 仍处于
-	// staleRetryBackoff 退避窗口、每次回同一过期值,形成 Retrieve 紧循环并空耗 PAM 配额。
-	// 此时直接返回错误,让调用方快速失败,而非用过期凭证签名(必然被 AWS 拒为 403)。
-	if !cred.Expiration.IsZero() && !cred.Expiration.After(time.Now()) {
-		return aws.Credentials{}, sdkerrors.NewCredentialError(
-			"StaleCredentialExpired",
-			"cached credential is expired and refresh is currently unavailable",
-			nil,
-		)
-	}
 	return aws.Credentials{
 		AccessKeyID:     cred.AccessKeyId,
 		SecretAccessKey: cred.SecretAccessKey,
@@ -164,19 +159,19 @@ func (p *IDaaSPamAwsCredentialsProvider) GetCredentials() (*domain.AwsStsCredent
 	return p.GetCredentialsWithContext(context.Background())
 }
 
-// GetCredentialsWithContext 获取 AWS STS 临时凭证（带缓存），ctx 透传到同步刷新链路，
-// 支持调用方取消与 deadline。
+// GetCredentialsWithContext 返回 AWS STS 临时凭证的独立副本；ctx 约束等待刷新的时间。
+// 刷新失败时仅允许回退仍有效的缓存，所有取值入口都拒绝已过期凭证。
 func (p *IDaaSPamAwsCredentialsProvider) GetCredentialsWithContext(ctx context.Context) (*domain.AwsStsCredential, error) {
 	result, err := p.supplier.GetWithContext(ctx)
-	if err != nil {
-		// Refresh 语义下，过期凭证刷新失败时 beta.1 会带上 ErrStaleCredentialReturned
-		// 并同时返回旧值；保持与旧版一致的"降级提供 stale 值"行为。
-		if errors.Is(err, cache.ErrStaleCredentialReturned) && result != nil {
-			return result.Value, nil
-		}
+	if err != nil && !errors.Is(err, cache.ErrStaleCredentialReturned) {
 		return nil, err
 	}
-	return result.Value, nil
+	if result == nil || result.Value == nil || !result.Value.Expiration.After(cache.GetClock().Now()) {
+		return nil, sdkerrors.NewCredentialError("StaleCredentialExpired",
+			"cached credential is expired and refresh is currently unavailable", err)
+	}
+	credential := *result.Value
+	return &credential, nil
 }
 
 func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) (*cache.RefreshResult[*domain.AwsStsCredential], error) {
@@ -193,6 +188,7 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 
 	headers := map[string]string{
 		sdkconstants.HeaderAuthorization: "Bearer " + token,
+		sdkconstants.HeaderUserAgent:     p.userAgent,
 	}
 
 	httpRequest := &sdkdomain.HttpRequest{
@@ -208,9 +204,7 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 	}
 
 	if !httpResponse.IsSuccess() {
-		// 非 2xx 响应是 PAM 的错误报文,不含已下发的真实 AK/SK/Token,可带一段截断前缀以便排障。
-		return nil, sdkerrors.NewCredentialError("PamApiError",
-			fmt.Sprintf("PAM API returned status %d: %s", httpResponse.StatusCode, summarizeBodyForError(httpResponse.Body, true)), nil)
+		return nil, pamAPIError(httpResponse)
 	}
 
 	var responseMap map[string]interface{}
@@ -221,25 +215,25 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 	accessCredential, ok := responseMap[adapterconstants.CloudAccountRoleAccessCredential]
 	if !ok {
 		return nil, sdkerrors.NewCredentialError("ParseError",
-			fmt.Sprintf("PAM response missing %q field: %s", adapterconstants.CloudAccountRoleAccessCredential, summarizeBodyForError(httpResponse.Body, false)), nil)
+			fmt.Sprintf("PAM response missing %q field: %s", adapterconstants.CloudAccountRoleAccessCredential, summarizeBodyForError(httpResponse.Body)), nil)
 	}
 
 	accessCredentialMap, ok := accessCredential.(map[string]interface{})
 	if !ok {
 		return nil, sdkerrors.NewCredentialError("ParseError",
-			fmt.Sprintf("PAM response field %q is not an object: %s", adapterconstants.CloudAccountRoleAccessCredential, summarizeBodyForError(httpResponse.Body, false)), nil)
+			fmt.Sprintf("PAM response field %q is not an object: %s", adapterconstants.CloudAccountRoleAccessCredential, summarizeBodyForError(httpResponse.Body)), nil)
 	}
 
 	stsToken, ok := accessCredentialMap[adapterconstants.AwsStsToken]
 	if !ok {
 		return nil, sdkerrors.NewCredentialError("ParseError",
-			fmt.Sprintf("PAM response missing %q field: %s", adapterconstants.AwsStsToken, summarizeBodyForError(httpResponse.Body, false)), nil)
+			fmt.Sprintf("PAM response missing %q field: %s", adapterconstants.AwsStsToken, summarizeBodyForError(httpResponse.Body)), nil)
 	}
 
 	stsTokenMap, ok := stsToken.(map[string]interface{})
 	if !ok {
 		return nil, sdkerrors.NewCredentialError("ParseError",
-			fmt.Sprintf("PAM response field %q is not an object: %s", adapterconstants.AwsStsToken, summarizeBodyForError(httpResponse.Body, false)), nil)
+			fmt.Sprintf("PAM response field %q is not an object: %s", adapterconstants.AwsStsToken, summarizeBodyForError(httpResponse.Body)), nil)
 	}
 
 	accessKeyId, _ := stsTokenMap[adapterconstants.AwsAccessKeyId].(string)
@@ -252,7 +246,7 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 		return nil, sdkerrors.NewCredentialError("ParseError",
 			fmt.Sprintf("PAM response has empty credential field(s) [%s/%s/%s]: %s",
 				adapterconstants.AwsAccessKeyId, adapterconstants.AwsSecretAccessKey, adapterconstants.AwsSessionToken,
-				summarizeBodyForError(httpResponse.Body, false)), nil)
+				summarizeBodyForError(httpResponse.Body)), nil)
 	}
 
 	expiration, err := parseUTCDate(expirationStr)
@@ -261,8 +255,11 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 			fmt.Sprintf("failed to parse expiration date '%s'", expirationStr), err)
 	}
 
-	now := time.Now()
-	expiresIn := expiration.Sub(now)
+	now := cache.GetClock().Now()
+	if !expiration.After(now) {
+		return nil, sdkerrors.NewCredentialError("StaleCredentialExpired",
+			"PAM returned an already-expired AWS credential", nil)
+	}
 
 	credential := &domain.AwsStsCredential{
 		AccessKeyId:     accessKeyId,
@@ -271,26 +268,8 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 		Expiration:      expiration,
 	}
 
-	if expiresIn <= 0 {
-		// 已过期凭证：三时点全部落在当前时刻，缓存层下一次读取即触发刷新（行为与旧版一致）。
-		return &cache.RefreshResult[*domain.AwsStsCredential]{
-			Value:        credential,
-			StaleTime:    now,
-			PrefetchTime: now,
-			ExpiresAt:    now,
-		}, nil
-	}
-
-	// 使用 SDK 统一构造器：ExpiresAt=真实过期时间，StaleTime(80%)/PrefetchTime(67%)
-	// 自动计算并叠加 jitter，防多副本同时刷新惊群。
-	// 注意：此处用整秒截断（向下取整），ExpiresAt = now + floor(expiresIn) 会略早于
-	// 真实过期时刻（亚秒级 TTL 时最多早 1s），使缓存宁可提前刷新也不在真实过期后仍当有效，
-	// 方向是安全的；切勿改成向上取整，否则 ExpiresAt 会晚于真实过期，导致短暂用过期凭证签名。
-	expiresInSeconds := int64(expiresIn / time.Second)
-	if expiresInSeconds < 1 {
-		expiresInSeconds = 1
-	}
-	result, err := cache.NewRefreshResult(credential, now, expiresInSeconds)
+	// 保留服务端绝对过期时间，预取与 stale 窗口由 Core SDK 统一计算。
+	result, err := cache.NewRefreshResultWithExpiration(credential, now, expiration)
 	if err != nil {
 		return nil, sdkerrors.NewCredentialError("CacheError", "failed to build cached refresh result", err)
 	}
@@ -325,24 +304,12 @@ func normalizeEndpoint(endpoint string) string {
 	return endpoint
 }
 
-// summarizeBodyForError 返回 HTTP 响应体的排障安全摘要,绝不原样回显完整 body。
-// PAM 的 2xx 成功响应包含已下发的真实 AccessKeyId/SecretAccessKey/SessionToken,
-// 若整段拼进 error message,会经上层日志/APM 链路泄露半敏感甚至敏感字段。
-// includePrefix=true 时仅适用于非 2xx 错误响应(不含凭证),可带最多 128 字节前缀辅助排障;
-// includePrefix=false 时只报告长度,不暴露任何内容。
-func summarizeBodyForError(body []byte, includePrefix bool) string {
+// summarizeBodyForError reports body size without exposing response contents.
+func summarizeBodyForError(body []byte) string {
 	if len(body) == 0 {
 		return "<empty body>"
 	}
-	if !includePrefix {
-		return fmt.Sprintf("<%d-byte body omitted>", len(body))
-	}
-	const maxPrefixLen = 128
-	prefix := body
-	if len(prefix) > maxPrefixLen {
-		prefix = prefix[:maxPrefixLen]
-	}
-	return fmt.Sprintf("<%d-byte body, prefix=%q>", len(body), string(prefix))
+	return fmt.Sprintf("<%d-byte body omitted>", len(body))
 }
 
 func (p *IDaaSPamAwsCredentialsProvider) GetRoleArn() string {

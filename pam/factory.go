@@ -26,18 +26,16 @@ func (a *oidcTokenAdapter) GetOidcTokenWithContext(ctx context.Context) (string,
 }
 
 func GetAwsCredentialsProvider(roleArn string) (*IDaaSPamAwsCredentialsProvider, error) {
-	f := factory.GetInstance()
-	cfg := f.GetConfig()
-
-	credProvider, err := f.CreateCredentialProvider()
+	credProvider, err := factory.GetIDaaSCredentialProvider()
 	if err != nil {
 		return nil, err
 	}
 
 	return NewIDaaSPamAwsCredentialsProvider(
 		WithOidcTokenProvider(&oidcTokenAdapter{credProvider: credProvider}),
-		WithDeveloperApiEndpoint(cfg.DeveloperApiEndpoint),
-		WithIdaasInstanceId(cfg.InstanceId),
+		WithDeveloperApiEndpoint(factory.GetDeveloperApiEndpoint()),
+		WithIdaasInstanceId(factory.GetIDaaSInstanceId()),
 		WithRoleArn(roleArn),
+		WithUserAgentConfiguration(factory.GetHttpConfig()),
 	)
 }

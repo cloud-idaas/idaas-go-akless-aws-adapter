@@ -33,13 +33,15 @@ var (
 
 // ---- test doubles ----
 
+type testContextKey struct{}
+
 type fakeOidcTokenProvider struct {
 	mu       sync.Mutex
 	token    string
 	err      error
 	calls    int
 	lastCtxK string
-	ctxKey   struct{}
+	ctxKey   testContextKey
 }
 
 func (f *fakeOidcTokenProvider) GetOidcToken() (string, error) {
@@ -117,7 +119,7 @@ type fakeIDaaSCredentialProvider struct {
 	err      error
 	calls    int
 	lastCtxK string
-	ctxKey   struct{}
+	ctxKey   testContextKey
 }
 
 func (f *fakeIDaaSCredentialProvider) GetCredential() (sdkcredential.IDaaSCredential, error) {
@@ -268,17 +270,17 @@ func TestGetCredentialsSuccessAndCaching(t *testing.T) {
 func TestRetrieveImplementsAwsCredentialsProvider(t *testing.T) {
 	exp := time.Now().UTC().Add(time.Hour)
 	p, _, _ := newTestProvider(t, func(int, context.Context, *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
-		return &sdkdomain.HttpResponse{StatusCode: 200, Body: stsResponseBody(t, exp.Format(time.RFC3339))}, nil
+		return &sdkdomain.HttpResponse{StatusCode: 200, Body: stsResponseBody(t, exp.Format(time.RFC3339Nano))}, nil
 	})
 
 	awsCred, err := p.Retrieve(context.Background())
 	if err != nil {
 		t.Fatalf("Retrieve: %v", err)
 	}
-	// 响应经 RFC3339 秒级序列化往返，比较前向零值截断对齐
-	wantExp := exp.UTC().Truncate(time.Second)
+	// Preserve the exact expiration supplied by PAM, including fractional seconds.
+	wantExp := exp
 	if awsCred.AccessKeyID != "AKIATESTTESTTEST" || !awsCred.CanExpire || !awsCred.Expires.Equal(wantExp) {
-		t.Fatalf("unexpected aws.Credentials: %+v (want Expires %v)", awsCred, wantExp)
+		t.Fatalf("unexpected AWS credential metadata (Expires %v, want %v)", awsCred.Expires, wantExp)
 	}
 	if awsCred.Source != "IDaaSPamAwsCredentialsProvider" {
 		t.Errorf("Source = %q", awsCred.Source)
@@ -353,64 +355,42 @@ func TestOidcTokenProviderErrorPropagates(t *testing.T) {
 	}
 }
 
-// 过期凭证命中 beta.1 的 ErrStaleCredentialReturned 降级信号时，
-// GetCredentials 保持旧行为：静默返回缓存值（不向 AWS SDK 传播错误）。
-//
-// NOTE: 本测试通过 sdkcache.SetClock 注入全局时钟，不可 t.Parallel()——
-// 并行测试会互相踩全局时钟状态。
-func TestStaleFallbackAfterExpiryServesCachedValue(t *testing.T) {
-	fc := &fakeClock{now: time.Now()}
+// Cache clock injection is process-wide; these tests must not run in parallel.
+func TestStaleFallbackAfterExpiryIsRejected(t *testing.T) {
+	fc := &fakeClock{now: time.Now().UTC().Truncate(time.Second)}
 	saved := sdkcache.GetClock()
 	sdkcache.SetClock(fc)
 	defer sdkcache.SetClock(saved)
-
-	expiration := fc.now.Add(time.Hour).Format(time.RFC3339)
-	var mu sync.Mutex
-	var failures int
-	p, hc, oidc := newTestProvider(t, func(callNo int, ctx context.Context, req *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
-		mu.Lock()
-		failures++
-		n := failures
-		mu.Unlock()
+	expiration := fc.Now().Add(time.Hour).Format(time.RFC3339)
+	p, hc, oidc := newTestProvider(t, func(n int, _ context.Context, _ *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
 		if n == 1 {
 			return &sdkdomain.HttpResponse{StatusCode: 200, Body: stsResponseBody(t, expiration)}, nil
 		}
 		return nil, errors.New("PAM down")
 	})
-
-	first, err := p.GetCredentials()
-	if err != nil {
-		t.Fatalf("first GetCredentials: %v", err)
+	if _, err := p.GetCredentials(); err != nil {
+		t.Fatal(err)
 	}
-
-	// 时钟拨到凭证过期之后：Refresh 语义触发同步刷新；刷新失败 → 降级返回旧值且 err==nil
 	fc.advance(2 * time.Hour)
-	second, err := p.GetCredentials()
-	if err != nil {
-		t.Fatalf("expected silent stale fallback, got err: %v", err)
-	}
-	if second.AccessKeyId != first.AccessKeyId {
-		t.Fatalf("stale fallback returned different credential: %+v vs %+v", second, first)
+	cred, err := p.GetCredentials()
+	if cred != nil || err == nil {
+		t.Fatal("expired cache must return nil credential and an error")
 	}
 	if hc.callCount() != 2 || oidc.callCount() != 2 {
-		t.Errorf("expected re-refresh attempt, got http=%d oidc=%d", hc.callCount(), oidc.callCount())
+		t.Fatal("expected one refresh attempt after expiry")
 	}
 }
 
-// 已过期(expiresIn<=0)的凭证不被长期缓存：下一次读取会再次触发刷新。
-func TestAlreadyExpiredCredentialRefetches(t *testing.T) {
+func TestAlreadyExpiredCredentialIsRejected(t *testing.T) {
 	past := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	p, hc, _ := newTestProvider(t, func(int, context.Context, *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
+	p, _, _ := newTestProvider(t, func(int, context.Context, *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
 		return &sdkdomain.HttpResponse{StatusCode: 200, Body: stsResponseBody(t, past)}, nil
 	})
-	if _, err := p.GetCredentials(); err != nil {
-		t.Fatalf("GetCredentials #1: %v", err)
-	}
-	if _, err := p.GetCredentials(); err != nil {
-		t.Fatalf("GetCredentials #2: %v", err)
-	}
-	if hc.callCount() < 2 {
-		t.Fatalf("expired credential should not be cached, http calls = %d", hc.callCount())
+	for i := 0; i < 2; i++ {
+		cred, err := p.GetCredentials()
+		if cred != nil || err == nil {
+			t.Fatal("already-expired PAM response must be rejected")
+		}
 	}
 }
 
@@ -470,17 +450,16 @@ func TestNormalizeEndpoint(t *testing.T) {
 func TestRefreshResultThreeTimepoints(t *testing.T) {
 	exp := time.Now().UTC().Add(time.Hour)
 	p, _, _ := newTestProvider(t, func(int, context.Context, *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
-		return &sdkdomain.HttpResponse{StatusCode: 200, Body: stsResponseBody(t, exp.Format(time.RFC3339))}, nil
+		return &sdkdomain.HttpResponse{StatusCode: 200, Body: stsResponseBody(t, exp.Format(time.RFC3339Nano))}, nil
 	})
 	res, err := p.refreshCredential(context.Background())
 	if err != nil {
 		t.Fatalf("refreshCredential: %v", err)
 	}
-	// ExpiresAt 必须回到真实过期时间：允许 NewRefreshResult 整秒换算带来的 <=1s 漂移
-	drift := res.ExpiresAt.Sub(exp.UTC())
-	if drift > time.Second || drift < -time.Second {
-		t.Errorf("ExpiresAt = %v, want %v (drift %v exceeds 1s)", res.ExpiresAt, exp.UTC(), drift)
+	if !res.ExpiresAt.Equal(exp) {
+		t.Errorf("ExpiresAt = %v, want exact deadline %v", res.ExpiresAt, exp)
 	}
+
 	if !(res.PrefetchTime.Before(res.StaleTime) && res.StaleTime.Before(res.ExpiresAt)) {
 		t.Errorf("timepoints out of order: prefetch=%v stale=%v expires=%v",
 			res.PrefetchTime, res.StaleTime, res.ExpiresAt)
@@ -544,41 +523,27 @@ func TestConcurrentGetCredentialsDedup(t *testing.T) {
 	}
 }
 
-// Retrieve 在拿到已过期凭证(且刷新不可用)时,不得把它当作 CanExpire:true 的可用凭证
-// 交还 AWS SDK——否则 aws.CredentialsCache 会因 Expired()==true 紧循环重调 Retrieve,
-// 而 Core SDK 处于 staleRetryBackoff 退避、每次回同一过期值,空耗 PAM 配额。
-// 应直接返回错误 + 零值 aws.Credentials。
-//
-// 构造:第一次刷新返回 Expiration 已过去的凭证(expiresIn<=0 → ExpiresAt=now);
-// 第二次( Retrieve 触发)刷新失败 → 降级返回过期 stale 值或硬错误。
-// 无论哪条路径,Retrieve 都应返回 err!=nil 且零值凭证,而非过期可用凭证。
 func TestRetrieveRejectsExpiredCredentialWhenRefreshUnavailable(t *testing.T) {
-	past := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	var mu sync.Mutex
-	var n int
-	p, _, _ := newTestProvider(t, func(int, context.Context, *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
-		mu.Lock()
-		n++
-		c := n
-		mu.Unlock()
-		if c == 1 {
-			return &sdkdomain.HttpResponse{StatusCode: 200, Body: stsResponseBody(t, past)}, nil
+	fc := &fakeClock{now: time.Now().UTC().Truncate(time.Second)}
+	previous := sdkcache.GetClock()
+	sdkcache.SetClock(fc)
+	defer sdkcache.SetClock(previous)
+	expiration := fc.Now().Add(time.Hour).Format(time.RFC3339)
+	p, _, _ := newTestProvider(t, func(n int, _ context.Context, _ *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
+		if n == 1 {
+			return &sdkdomain.HttpResponse{StatusCode: 200, Body: stsResponseBody(t, expiration)}, nil
 		}
 		return nil, errors.New("PAM down")
 	})
-
-	// 第一次:返回已过期凭证,缓存 ExpiresAt=now。
 	if _, err := p.GetCredentials(); err != nil {
-		t.Fatalf("first GetCredentials: %v", err)
+		t.Fatal(err)
 	}
-	// 等缓存 ExpiresAt(now)真实过期。
-	time.Sleep(20 * time.Millisecond)
-
-	awsCred, err := p.Retrieve(context.Background())
+	fc.advance(2 * time.Hour)
+	credential, err := p.Retrieve(context.Background())
 	if err == nil {
-		t.Fatalf("expected Retrieve to reject expired credential, got %+v", awsCred)
+		t.Fatal("Retrieve must reject expired cache")
 	}
-	if awsCred.AccessKeyID != "" || awsCred.SecretAccessKey != "" || awsCred.SessionToken != "" || awsCred.CanExpire {
-		t.Errorf("expected zeroed aws.Credentials on error, got %+v", awsCred)
+	if credential.AccessKeyID != "" || credential.SecretAccessKey != "" || credential.SessionToken != "" || credential.CanExpire {
+		t.Fatal("Retrieve returned a nonzero credential on error")
 	}
 }

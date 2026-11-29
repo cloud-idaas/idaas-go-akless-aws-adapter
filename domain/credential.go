@@ -3,10 +3,10 @@ package domain
 import "time"
 
 type AwsStsCredential struct {
-	AccessKeyId    string
+	AccessKeyId     string
 	SecretAccessKey string
-	SessionToken   string
-	Expiration     time.Time
+	SessionToken    string
+	Expiration      time.Time
 }
 
 func (c *AwsStsCredential) GetAccessKeyId() string {

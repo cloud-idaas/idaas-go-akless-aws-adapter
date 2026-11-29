@@ -1,6 +1,6 @@
 # idaas-go-akless-aws-adapter
 
-[![Go Version](https://img.shields.io/badge/go-1.25%2B-blue)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/go-1.22%2B-blue)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 [![Development Status](https://img.shields.io/badge/status-Beta-orange)](https://github.com/cloud-idaas/idaas-go-akless-aws-adapter)
 
@@ -33,8 +33,7 @@ Go SDK for IDaaS (Identity as a Service) AKless AWS Adapter — Enables AK-free 
 
 ## Requirements
 
-- Go >= 1.22（本适配器依赖 `aws-sdk-go-v2 v1.36.3`，该版本要求 Go 1.22；IDaaS Core SDK
-  本身只要求 Go 1.18，因此 tencent / alibabacloud 两个兄弟适配器仍为 Go 1.18。）
+- Go >= 1.22. Use a supported, security-patched Go release for production.
 - Dependencies:
   - github.com/cloud-idaas/idaas-go-core-sdk
   - github.com/aws/aws-sdk-go-v2
@@ -78,6 +77,16 @@ This SDK depends on [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-
 
 ## Quick Start
 
+The S3 example also needs the AWS configuration and S3 service modules. Install
+them in your application module before building the example:
+
+```bash
+go get github.com/aws/aws-sdk-go-v2/config github.com/aws/aws-sdk-go-v2/service/s3
+```
+
+Choose service-module versions compatible with your application's Go toolchain;
+their minimum Go versions are independent of this adapter's Go 1.22 floor.
+
 ```go
 package main
 
@@ -120,7 +129,10 @@ func main() {
 
     // 4. Use any AWS service
     s3Client := s3.NewFromConfig(cfg)
-    output, _ := s3Client.ListBuckets(context.TODO(), &s3.ListBucketsInput{})
+    output, err := s3Client.ListBuckets(context.TODO(), &s3.ListBucketsInput{})
+    if err != nil {
+        log.Fatalf("Failed to list buckets: %v", err)
+    }
     for _, bucket := range output.Buckets {
         fmt.Println(*bucket.Name)
     }
@@ -140,7 +152,8 @@ func main() {
 | Method | Return Type | Description |
 |--------|-------------|-------------|
 | `Retrieve(ctx)` | `(aws.Credentials, error)` | Implements `aws.CredentialsProvider`. Returns cached credentials, auto-refreshes if expired |
-| `GetCredentials()` | `(*domain.AwsStsCredential, error)` | Returns the raw STS credential for custom use |
+| `GetCredentials()` | `(*domain.AwsStsCredential, error)` | Returns an independent STS credential copy for custom use |
+| `GetCredentialsWithContext(ctx)` | `(*domain.AwsStsCredential, error)` | Same, with caller cancellation and deadline support |
 | `GetRoleArn()` | `string` | Returns the configured role ARN |
 | `GetOIDCToken()` | `string` | Returns the last used OIDC token |
 | `GetIdaasInstanceId()` | `string` | Returns the IDaaS instance ID |
@@ -161,17 +174,34 @@ provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
 )
 ```
 
+## User-Agent
+
+Requests made by this adapter to IDaaS PAM include `idaas-go-core-sdk/<core-version>` and `idaas-go-akless-aws-adapter/<adapter-version>`. Each version comes from its own module build metadata, or an explicit `-ldflags -X` stamp; local source replacements use `0.0.0-dev`.
+
+The convenience factory inherits Core's hostname switch/alias, application name/version, and deployment label. Advanced constructors accept `WithUserAgentConfiguration(*config.HttpConfiguration)` from the Core config package; this option affects only User-Agent metadata. Existing timeout and TLS options retain their meanings. The header is validated and frozen during construction, including when a custom HTTP client is used.
+
+These are direct PAM REST calls, so they do not add an unused `idaas-go-pam-client-sdk` identifier. Core's own Token requests retain the Core identifier; cloud service SDKs continue to control their own request headers.
+
+All credential retrieval methods reject expired credentials with `StaleCredentialExpired`. A failed refresh may return cached credentials only before their expiration. PAM non-2xx responses produce Core `ClientError` (below 500) or `ServerError` (500 and above), retaining the service error code and request ID; `PamApiError` is the fallback code. Error messages include the HTTP status without echoing the response body.
+
 ## Environment Variables
 
 | Variable | Description |
 |----------|-------------|
-| `CLOUD_IDAAS_CONFIG_PATH` | Path to the IDaaS configuration file. Defaults to `cloud_idaas.json` in the current directory |
-| `IDAAS_CLIENT_SECRET` | Client secret for IDaaS authentication. Recommended over storing secrets in the config file |
+| `CLOUD_IDAAS_CONFIG_PATH` | Path to the IDaaS configuration file. Defaults to `~/.cloud_idaas/client-config.json` |
+| `IDAAS_CLIENT_SECRET` | Example secret variable; set `authnConfiguration.clientSecretEnvVarName` to `IDAAS_CLIENT_SECRET` in the config file. The variable name is explicit, not inferred |
 
 ## Support and Feedback
 
+- **Email**: cloudidaas@list.alibaba-inc.com
 - **Issues**: [Submit an Issue](https://github.com/cloud-idaas/idaas-go-akless-aws-adapter/issues)
 
 ## License
 
 This project is licensed under the [Apache License 2.0](LICENSE).
+
+## Contributing and releases
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks,
+[SECURITY.md](SECURITY.md) for private vulnerability reporting, and
+[RELEASE.md](RELEASE.md) for the release procedure.

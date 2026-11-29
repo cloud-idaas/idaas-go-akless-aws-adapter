@@ -1,6 +1,6 @@
 # idaas-go-akless-aws-adapter
 
-[![Go Version](https://img.shields.io/badge/go-1.25%2B-blue)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/go-1.22%2B-blue)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 [![Development Status](https://img.shields.io/badge/status-Beta-orange)](https://github.com/cloud-idaas/idaas-go-akless-aws-adapter)
 
@@ -33,7 +33,7 @@ IDaaS（身份即服务）AKless AWS 适配器的 Go SDK —— 通过 IDaaS PAM
 
 ## 环境要求
 
-- Go >= 1.25
+- Go >= 1.22。生产环境请使用仍受支持且已安装安全补丁的 Go 版本。
 - 依赖：
   - github.com/cloud-idaas/idaas-go-core-sdk
   - github.com/aws/aws-sdk-go-v2
@@ -77,6 +77,14 @@ go get github.com/cloud-idaas/idaas-go-akless-aws-adapter
 
 ## 快速开始
 
+S3 示例还需要 AWS 配置和 S3 服务模块。在应用模块中安装后再编译示例：
+
+```bash
+go get github.com/aws/aws-sdk-go-v2/config github.com/aws/aws-sdk-go-v2/service/s3
+```
+
+服务模块有各自的最低 Go 版本要求，请选择与应用工具链兼容的版本；本适配器仍支持 Go 1.22。
+
 ```go
 package main
 
@@ -119,7 +127,10 @@ func main() {
 
     // 4. 使用任意 AWS 服务
     s3Client := s3.NewFromConfig(cfg)
-    output, _ := s3Client.ListBuckets(context.TODO(), &s3.ListBucketsInput{})
+    output, err := s3Client.ListBuckets(context.TODO(), &s3.ListBucketsInput{})
+    if err != nil {
+        log.Fatalf("列举 bucket 失败: %v", err)
+    }
     for _, bucket := range output.Buckets {
         fmt.Println(*bucket.Name)
     }
@@ -139,7 +150,8 @@ func main() {
 | 方法 | 返回类型 | 描述 |
 |------|----------|------|
 | `Retrieve(ctx)` | `(aws.Credentials, error)` | 实现 `aws.CredentialsProvider` 接口，返回缓存的凭证，过期时自动刷新 |
-| `GetCredentials()` | `(*domain.AwsStsCredential, error)` | 返回原始 STS 凭证 |
+| `GetCredentials()` | `(*domain.AwsStsCredential, error)` | 返回 STS 凭证的独立副本，修改副本不会影响缓存 |
+| `GetCredentialsWithContext(ctx)` | `(*domain.AwsStsCredential, error)` | 同上，支持调用方取消及截止时间 |
 | `GetRoleArn()` | `string` | 返回配置的角色 ARN |
 | `GetOIDCToken()` | `string` | 返回最近使用的 OIDC Token |
 | `GetIdaasInstanceId()` | `string` | 返回 IDaaS 实例 ID |
@@ -160,17 +172,33 @@ provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
 )
 ```
 
+## User-Agent
+
+适配器向 IDaaS PAM 发出的请求包含 `idaas-go-core-sdk/<Core版本>` 和 `idaas-go-akless-aws-adapter/<适配器自身版本>`。各组件独立读取模块构建版本或显式 `-ldflags -X` 注入值；本地源码替换显示 `0.0.0-dev`。
+
+便捷工厂继承 Core 的 hostname 开关／别名、应用名／版本和部署标签。高级构造器可传入 `WithUserAgentConfiguration(*config.HttpConfiguration)`，类型来自 Core 的 config 包；此选项仅控制 UA，既有超时及 TLS 选项语义不变。UA 在构造时校验并生成快照，自定义 HTTP 路径同样携带。
+
+适配器直接调用 PAM REST，不添加未使用的 `idaas-go-pam-client-sdk` 标识。Core 取票请求保留 Core 标识，云服务 SDK 的业务请求头仍由对应官方 SDK 管理。
+
+所有凭证读取入口都会以 `StaleCredentialExpired` 拒绝过期凭证；刷新失败时只允许回退尚未过期的缓存。PAM 非 2xx 响应返回 Core 的 `ClientError`（低于 500）或 `ServerError`（500 及以上），保留服务端业务码和请求 ID；无业务码时使用 `PamApiError`。错误消息包含 HTTP 状态码，不回显响应体。
+
 ## 环境变量
 
 | 变量 | 描述 |
 |------|------|
-| `CLOUD_IDAAS_CONFIG_PATH` | IDaaS 配置文件路径，默认从当前目录中加载 `cloud_idaas.json` |
-| `IDAAS_CLIENT_SECRET` | IDaaS 认证的客户端密钥，建议通过环境变量传递而非写入配置文件 |
+| `CLOUD_IDAAS_CONFIG_PATH` | IDaaS 配置文件路径，默认加载 `~/.cloud_idaas/client-config.json` |
+| `IDAAS_CLIENT_SECRET` | 密钥环境变量示例；需在配置文件中显式设置 `authnConfiguration.clientSecretEnvVarName` 为 `IDAAS_CLIENT_SECRET`，不会自动推断变量名 |
 
 ## 支持与反馈
 
+- **邮箱**：cloudidaas@list.alibaba-inc.com
 - **问题反馈**：[提交 Issue](https://github.com/cloud-idaas/idaas-go-akless-aws-adapter/issues)
 
 ## 许可证
 
 本项目基于 [Apache License 2.0](LICENSE) 许可证授权。
+
+## 贡献与发布
+
+开发检查见 [CONTRIBUTING.md](CONTRIBUTING.md)，私密漏洞报告方式见
+[SECURITY.md](SECURITY.md)，发布步骤见 [RELEASE.md](RELEASE.md)。
