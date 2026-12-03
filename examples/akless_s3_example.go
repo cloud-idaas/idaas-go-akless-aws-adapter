@@ -30,7 +30,8 @@ func main() {
 	}
 
 	// 2. Create AWS credentials provider via factory
-	awsProvider, err := pam.GetAwsCredentialsProvider("your-role-arn")
+	// Omit WithDurationSeconds (or use GetAwsCredentialsProvider) for the PAM default.
+	awsProvider, err := pam.GetAwsCredentialsProviderWithOptions("your-role-arn", pam.WithDurationSeconds(1800))
 	if err != nil {
 		log.Fatalf("Failed to create AWS credentials provider: %v", err)
 	}

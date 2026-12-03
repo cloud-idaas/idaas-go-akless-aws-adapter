@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,7 @@ const (
 )
 
 type IDaaSPamAwsCredentialsProvider struct {
+	durationSeconds      *int
 	roleArn              string
 	oidcToken            atomic.Value
 	oidcTokenProvider    provider.OidcTokenProvider
@@ -47,6 +49,7 @@ type IDaaSPamAwsCredentialsProvider struct {
 type CredentialsProviderOption func(*credentialsProviderConfig)
 
 type credentialsProviderConfig struct {
+	durationSeconds        *int
 	userAgentConfiguration *config.HttpConfiguration
 	developerApiEndpoint   string
 	idaasInstanceId        string
@@ -80,6 +83,14 @@ func WithRoleArn(roleArn string) CredentialsProviderOption {
 	}
 }
 
+// WithDurationSeconds requests a PAM STS lifetime of 900 to 43200 seconds.
+// Omit this option to use the service default.
+func WithDurationSeconds(seconds int) CredentialsProviderOption {
+	return func(c *credentialsProviderConfig) {
+		c.durationSeconds = &seconds
+	}
+}
+
 func WithConnectTimeout(timeout int) CredentialsProviderOption {
 	return func(c *credentialsProviderConfig) {
 		c.connectTimeout = timeout
@@ -101,6 +112,12 @@ func NewIDaaSPamAwsCredentialsProvider(opts ...CredentialsProviderOption) (*IDaa
 		opt(cfg)
 	}
 
+	const minDurationSeconds, maxDurationSeconds = 900, 43200
+	if cfg.durationSeconds != nil && (*cfg.durationSeconds < minDurationSeconds || *cfg.durationSeconds > maxDurationSeconds) {
+		message := fmt.Sprintf("durationSeconds must be between %d and %d, got %d",
+			minDurationSeconds, maxDurationSeconds, *cfg.durationSeconds)
+		return nil, sdkerrors.NewCredentialError("InvalidParameter", message, nil)
+	}
 	if cfg.roleArn == "" {
 		return nil, sdkerrors.NewCredentialError("InvalidParameter", "roleArn cannot be empty", nil)
 	}
@@ -120,6 +137,7 @@ func NewIDaaSPamAwsCredentialsProvider(opts ...CredentialsProviderOption) (*IDaa
 	}
 	p := &IDaaSPamAwsCredentialsProvider{
 		userAgent:            userAgent,
+		durationSeconds:      cfg.durationSeconds,
 		roleArn:              cfg.roleArn,
 		oidcTokenProvider:    cfg.oidcTokenProvider,
 		connectTimeout:       cfg.connectTimeout,
@@ -183,6 +201,9 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 
 	queryParams := url.Values{}
 	queryParams.Set(adapterconstants.CloudAccountRoleExternalId, p.roleArn)
+	if p.durationSeconds != nil {
+		queryParams.Set(adapterconstants.DurationSeconds, strconv.Itoa(*p.durationSeconds))
+	}
 
 	requestURL := p.developerApiEndpoint + p.developerApiPath
 

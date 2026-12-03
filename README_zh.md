@@ -111,7 +111,7 @@ func main() {
     }
 
     // 2. 创建 AWS 凭证提供器
-    awsProvider, err := pam.GetAwsCredentialsProvider("your-role-arn")
+    awsProvider, err := pam.GetAwsCredentialsProviderWithOptions("your-role-arn", pam.WithDurationSeconds(1800))
     if err != nil {
         log.Fatalf("创建凭证提供器失败: %v", err)
     }
@@ -167,6 +167,7 @@ provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
     pam.WithDeveloperApiEndpoint("https://your-pam-endpoint.example.com"),
     pam.WithIdaasInstanceId("your-instance-id"),
     pam.WithRoleArn("your-role-arn"),
+    // pam.WithDurationSeconds(3600), // 可选，900 至 43200 秒。省略时使用服务端默认值。
     pam.WithConnectTimeout(5000),  // 可选，默认 5000ms
     pam.WithReadTimeout(10000),    // 可选，默认 10000ms
 )

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Request an optional PAM STS duration with `WithDurationSeconds`, including through `GetAwsCredentialsProviderWithOptions`.
+
 ### Fixed
 
 - Return independent credential copies from both Getters so caller changes cannot corrupt the cache or extend cached credential validity.

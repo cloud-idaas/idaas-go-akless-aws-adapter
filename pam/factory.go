@@ -26,16 +26,23 @@ func (a *oidcTokenAdapter) GetOidcTokenWithContext(ctx context.Context) (string,
 }
 
 func GetAwsCredentialsProvider(roleArn string) (*IDaaSPamAwsCredentialsProvider, error) {
+	return GetAwsCredentialsProviderWithOptions(roleArn)
+}
+
+// GetAwsCredentialsProviderWithOptions uses Core configuration as defaults.
+// Options supplied by the caller override the corresponding defaults.
+func GetAwsCredentialsProviderWithOptions(roleArn string, options ...CredentialsProviderOption) (*IDaaSPamAwsCredentialsProvider, error) {
 	credProvider, err := factory.GetIDaaSCredentialProvider()
 	if err != nil {
 		return nil, err
 	}
 
-	return NewIDaaSPamAwsCredentialsProvider(
+	defaults := []CredentialsProviderOption{
 		WithOidcTokenProvider(&oidcTokenAdapter{credProvider: credProvider}),
 		WithDeveloperApiEndpoint(factory.GetDeveloperApiEndpoint()),
 		WithIdaasInstanceId(factory.GetIDaaSInstanceId()),
 		WithRoleArn(roleArn),
 		WithUserAgentConfiguration(factory.GetHttpConfig()),
-	)
+	}
+	return NewIDaaSPamAwsCredentialsProvider(append(defaults, options...)...)
 }

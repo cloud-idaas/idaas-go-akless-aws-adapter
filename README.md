@@ -113,7 +113,7 @@ func main() {
     }
 
     // 2. Create AWS credentials provider
-    awsProvider, err := pam.GetAwsCredentialsProvider("your-role-arn")
+    awsProvider, err := pam.GetAwsCredentialsProviderWithOptions("your-role-arn", pam.WithDurationSeconds(1800))
     if err != nil {
         log.Fatalf("Failed to create provider: %v", err)
     }
@@ -169,6 +169,7 @@ provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
     pam.WithDeveloperApiEndpoint("https://your-pam-endpoint.example.com"),
     pam.WithIdaasInstanceId("your-instance-id"),
     pam.WithRoleArn("your-role-arn"),
+    // pam.WithDurationSeconds(3600), // Optional, 900 to 43200 seconds. Omit to use the service default.
     pam.WithConnectTimeout(5000),  // optional, default 5000ms
     pam.WithReadTimeout(10000),    // optional, default 10000ms
 )
