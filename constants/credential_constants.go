@@ -8,3 +8,6 @@ const (
 	AwsSessionToken                  = "sessionToken"
 	AwsExpiration                    = "expiration"
 )
+
+// ExpiredPamCredential identifies an already-expired credential returned by PAM.
+const ExpiredPamCredential = "ExpiredPamCredential"

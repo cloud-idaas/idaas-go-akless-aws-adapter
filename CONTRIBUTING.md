@@ -36,5 +36,5 @@ cancellation, credential expiration, resource ownership and AWS provider
 contracts. Document public changes in [CHANGELOG.md](CHANGELOG.md).
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
-Follow [RELEASE.md](RELEASE.md) for publishing and consumer verification.
+Run `sh scripts/test-release-version.sh` to check the tag rules. Follow [RELEASE.md](RELEASE.md) for publishing and consumer verification.
 Contributions are licensed under the [Apache License 2.0](LICENSE).

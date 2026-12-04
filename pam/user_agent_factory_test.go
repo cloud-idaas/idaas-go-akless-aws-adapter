@@ -73,6 +73,15 @@ func TestAdapterFactoryUserAgent(t *testing.T) {
 			if err := factory.InitWithConfig(cfg); err != nil {
 				t.Fatalf("Core initialization: %v", err)
 			}
+			explicit := &fakeIDaaSCredentialProvider{cred: &fakeCredential{accessToken: "explicit-fixture"}}
+			custom, err := GetAwsCredentialsProviderWithOptions("adapter-ua-role", WithCredentialProvider(explicit))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = custom.supplier.Close() })
+			if token, err := custom.oidcTokenProvider.GetOidcToken(); err != nil || token != "explicit-fixture" {
+				t.Fatal("the factory did not honor the explicit Core credential source")
+			}
 			p, err := GetAwsCredentialsProvider("adapter-ua-role")
 			if err != nil {
 				t.Fatalf("adapter construction: %v", err)

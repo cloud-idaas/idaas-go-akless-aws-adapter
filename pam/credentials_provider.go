@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	adapterconstants "github.com/cloud-idaas/idaas-go-akless-aws-adapter/constants"
@@ -34,7 +33,6 @@ const (
 type IDaaSPamAwsCredentialsProvider struct {
 	durationSeconds      *int
 	roleArn              string
-	oidcToken            atomic.Value
 	oidcTokenProvider    provider.OidcTokenProvider
 	connectTimeout       int
 	readTimeout          int
@@ -46,19 +44,32 @@ type IDaaSPamAwsCredentialsProvider struct {
 	supplier             *cache.CachedResultSupplier[*domain.AwsStsCredential]
 }
 
+// String redacts the provider's dependencies and configuration in diagnostics.
+func (IDaaSPamAwsCredentialsProvider) String() string {
+	return "IDaaSPamAwsCredentialsProvider{redacted}"
+}
+
+// GoString redacts the provider in Go-syntax diagnostics.
+func (p IDaaSPamAwsCredentialsProvider) GoString() string { return p.String() }
+
 type CredentialsProviderOption func(*credentialsProviderConfig)
 
 type credentialsProviderConfig struct {
+	failureMode            *enums.FailureMode
 	durationSeconds        *int
 	userAgentConfiguration *config.HttpConfiguration
 	developerApiEndpoint   string
 	idaasInstanceId        string
 	oidcTokenProvider      provider.OidcTokenProvider
+	credentialProvider     provider.IDaaSCredentialProvider
+	credentialSourceSet    bool
+	requireHTTPS           bool
 	roleArn                string
 	connectTimeout         int
 	readTimeout            int
 }
 
+// WithDeveloperApiEndpoint accepts a host or an HTTP(S) URL. Bare hosts use HTTPS.
 func WithDeveloperApiEndpoint(endpoint string) CredentialsProviderOption {
 	return func(c *credentialsProviderConfig) {
 		c.developerApiEndpoint = endpoint
@@ -73,7 +84,17 @@ func WithIdaasInstanceId(instanceId string) CredentialsProviderOption {
 
 func WithOidcTokenProvider(p provider.OidcTokenProvider) CredentialsProviderOption {
 	return func(c *credentialsProviderConfig) {
-		c.oidcTokenProvider = p
+		c.oidcTokenProvider = nonNilCredential(p)
+		c.credentialSourceSet = true
+	}
+}
+
+// WithCredentialProvider uses a Core credential provider as the PAM bearer-token source.
+// An explicit non-nil WithOidcTokenProvider takes precedence in either option order.
+func WithCredentialProvider(p provider.IDaaSCredentialProvider) CredentialsProviderOption {
+	return func(c *credentialsProviderConfig) {
+		c.credentialProvider = nonNilCredential(p)
+		c.credentialSourceSet = true
 	}
 }
 
@@ -91,19 +112,34 @@ func WithDurationSeconds(seconds int) CredentialsProviderOption {
 	}
 }
 
+// WithFailureMode controls refresh failures while a cached credential is still valid.
+func WithFailureMode(mode enums.FailureMode) CredentialsProviderOption {
+	return func(c *credentialsProviderConfig) {
+		c.failureMode = &mode
+	}
+}
+
+// WithConnectTimeout sets the PAM connection timeout in milliseconds.
 func WithConnectTimeout(timeout int) CredentialsProviderOption {
 	return func(c *credentialsProviderConfig) {
 		c.connectTimeout = timeout
 	}
 }
 
+// WithReadTimeout sets the PAM read timeout in milliseconds.
 func WithReadTimeout(timeout int) CredentialsProviderOption {
 	return func(c *credentialsProviderConfig) {
 		c.readTimeout = timeout
 	}
 }
 
+// NewIDaaSPamAwsCredentialsProvider creates a provider for an explicit PAM endpoint,
+// instance ID and role. Supply the identity with WithCredentialProvider or WithOidcTokenProvider.
 func NewIDaaSPamAwsCredentialsProvider(opts ...CredentialsProviderOption) (*IDaaSPamAwsCredentialsProvider, error) {
+	return newAwsCredentialsProvider(applyCredentialsProviderOptions(opts))
+}
+
+func applyCredentialsProviderOptions(opts []CredentialsProviderOption) *credentialsProviderConfig {
 	cfg := &credentialsProviderConfig{
 		connectTimeout: defaultConnectTimeout,
 		readTimeout:    defaultReadTimeout,
@@ -111,24 +147,38 @@ func NewIDaaSPamAwsCredentialsProvider(opts ...CredentialsProviderOption) (*IDaa
 	for _, opt := range opts {
 		opt(cfg)
 	}
+	return cfg
+}
+
+func newAwsCredentialsProvider(cfg *credentialsProviderConfig) (*IDaaSPamAwsCredentialsProvider, error) {
+	if cfg.failureMode != nil && *cfg.failureMode != enums.FailureModeStrict && *cfg.failureMode != enums.FailureModeLenient {
+		return nil, sdkerrors.NewConfigError("InvalidParameter", "failureMode must be STRICT or LENIENT", nil)
+	}
 
 	const minDurationSeconds, maxDurationSeconds = 900, 43200
 	if cfg.durationSeconds != nil && (*cfg.durationSeconds < minDurationSeconds || *cfg.durationSeconds > maxDurationSeconds) {
 		message := fmt.Sprintf("durationSeconds must be between %d and %d, got %d",
 			minDurationSeconds, maxDurationSeconds, *cfg.durationSeconds)
-		return nil, sdkerrors.NewCredentialError("InvalidParameter", message, nil)
+		return nil, sdkerrors.NewConfigError("InvalidParameter", message, nil)
 	}
 	if cfg.roleArn == "" {
-		return nil, sdkerrors.NewCredentialError("InvalidParameter", "roleArn cannot be empty", nil)
+		return nil, sdkerrors.NewConfigError("InvalidParameter", "roleArn cannot be empty", nil)
+	}
+	if cfg.oidcTokenProvider == nil && cfg.credentialProvider != nil {
+		cfg.oidcTokenProvider = &oidcTokenAdapter{credProvider: cfg.credentialProvider}
 	}
 	if cfg.oidcTokenProvider == nil {
-		return nil, sdkerrors.NewCredentialError("InvalidParameter", "oidcTokenProvider cannot be nil", nil)
+		return nil, sdkerrors.NewConfigError("InvalidParameter", "oidcTokenProvider cannot be nil", nil)
 	}
 	if cfg.idaasInstanceId == "" {
-		return nil, sdkerrors.NewCredentialError("InvalidParameter", "idaasInstanceId cannot be empty", nil)
+		return nil, sdkerrors.NewConfigError("InvalidParameter", "idaasInstanceId cannot be empty", nil)
 	}
-	if cfg.developerApiEndpoint == "" {
-		return nil, sdkerrors.NewCredentialError("InvalidParameter", "developerApiEndpoint cannot be empty", nil)
+	endpoint := normalizeEndpoint(cfg.developerApiEndpoint)
+	if endpoint == "" {
+		return nil, sdkerrors.NewConfigError("InvalidParameter", "developerApiEndpoint must be an HTTP(S) endpoint with a host", nil)
+	}
+	if cfg.requireHTTPS && strings.HasPrefix(endpoint, "http://") {
+		return nil, sdkerrors.NewConfigError(sdkconstants.InsecureTLSDisallowed, "HTTP PAM endpoint requires allowInsecureEndpoint in Core configuration", nil)
 	}
 
 	userAgent, err := sdkhttp.BuildUserAgentWithModule(cfg.userAgentConfiguration, adapterModulePath, sdkVersion)
@@ -143,7 +193,7 @@ func NewIDaaSPamAwsCredentialsProvider(opts ...CredentialsProviderOption) (*IDaa
 		connectTimeout:       cfg.connectTimeout,
 		readTimeout:          cfg.readTimeout,
 		idaasInstanceId:      cfg.idaasInstanceId,
-		developerApiEndpoint: normalizeEndpoint(cfg.developerApiEndpoint),
+		developerApiEndpoint: endpoint,
 		developerApiPath:     fmt.Sprintf(adapterconstants.ObtainAccessCredentialPath, cfg.idaasInstanceId),
 		httpClient:           sdkhttp.NewDefaultHttpClient(cfg.connectTimeout, cfg.readTimeout),
 	}
@@ -152,6 +202,9 @@ func NewIDaaSPamAwsCredentialsProvider(opts ...CredentialsProviderOption) (*IDaa
 		p.refreshCredential,
 		enums.StaleValueBehaviorRefresh,
 	)
+	if cfg.failureMode != nil {
+		p.supplier.WithTokenPolicy(*cfg.failureMode)
+	}
 
 	return p, nil
 }
@@ -180,7 +233,16 @@ func (p *IDaaSPamAwsCredentialsProvider) GetCredentials() (*domain.AwsStsCredent
 // GetCredentialsWithContext 返回 AWS STS 临时凭证的独立副本；ctx 约束等待刷新的时间。
 // 刷新失败时仅允许回退仍有效的缓存，所有取值入口都拒绝已过期凭证。
 func (p *IDaaSPamAwsCredentialsProvider) GetCredentialsWithContext(ctx context.Context) (*domain.AwsStsCredential, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, canceledCredentialRequest(err)
+	}
 	result, err := p.supplier.GetWithContext(ctx)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, canceledCredentialRequest(ctxErr)
+	}
 	if err != nil && !errors.Is(err, cache.ErrStaleCredentialReturned) {
 		return nil, err
 	}
@@ -195,9 +257,11 @@ func (p *IDaaSPamAwsCredentialsProvider) GetCredentialsWithContext(ctx context.C
 func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) (*cache.RefreshResult[*domain.AwsStsCredential], error) {
 	token, err := p.oidcTokenProvider.GetOidcTokenWithContext(ctx)
 	if err != nil {
-		return nil, sdkerrors.NewCredentialError("OidcTokenError", "failed to get OIDC token", err)
+		return nil, sdkerrors.NewCredentialError("OidcTokenError", "failed to get OIDC token", safeCredentialCause(err))
 	}
-	p.oidcToken.Store(token)
+	if strings.TrimSpace(token) == "" {
+		return nil, sdkerrors.NewCredentialError("OidcTokenError", "OIDC token is empty", nil)
+	}
 
 	queryParams := url.Values{}
 	queryParams.Set(adapterconstants.CloudAccountRoleExternalId, p.roleArn)
@@ -221,7 +285,7 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 
 	httpResponse, err := p.httpClient.ExecuteContext(ctx, httpRequest)
 	if err != nil {
-		return nil, sdkerrors.NewCredentialError("HttpError", "failed to call PAM API", err)
+		return nil, sdkerrors.NewCredentialError("HttpError", "failed to call PAM API", safeCredentialCause(err))
 	}
 
 	if !httpResponse.IsSuccess() {
@@ -230,7 +294,7 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 
 	var responseMap map[string]interface{}
 	if err := json.Unmarshal(httpResponse.Body, &responseMap); err != nil {
-		return nil, sdkerrors.NewCredentialError("ParseError", "failed to parse PAM response", err)
+		return nil, sdkerrors.NewCredentialError("ParseError", "failed to parse PAM response", nil)
 	}
 
 	accessCredential, ok := responseMap[adapterconstants.CloudAccountRoleAccessCredential]
@@ -260,7 +324,6 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 	accessKeyId, _ := stsTokenMap[adapterconstants.AwsAccessKeyId].(string)
 	secretAccessKey, _ := stsTokenMap[adapterconstants.AwsSecretAccessKey].(string)
 	sessionToken, _ := stsTokenMap[adapterconstants.AwsSessionToken].(string)
-	expirationStr, _ := stsTokenMap[adapterconstants.AwsExpiration].(string)
 
 	if accessKeyId == "" || secretAccessKey == "" || sessionToken == "" {
 		// 2xx 成功响应的 body 含已下发的真实 AK/SK/Token,绝不能整段回显到 error,否则经上层日志/APM 流出。
@@ -270,15 +333,14 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 				summarizeBodyForError(httpResponse.Body)), nil)
 	}
 
-	expiration, err := parseUTCDate(expirationStr)
+	expiration, err := credentialExpiration(accessCredentialMap, stsTokenMap)
 	if err != nil {
-		return nil, sdkerrors.NewCredentialError("ParseError",
-			fmt.Sprintf("failed to parse expiration date '%s'", expirationStr), err)
+		return nil, err
 	}
 
 	now := cache.GetClock().Now()
 	if !expiration.After(now) {
-		return nil, sdkerrors.NewCredentialError("StaleCredentialExpired",
+		return nil, sdkerrors.NewCredentialError(adapterconstants.ExpiredPamCredential,
 			"PAM returned an already-expired AWS credential", nil)
 	}
 
@@ -297,6 +359,22 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 	return &result, nil
 }
 
+func canceledCredentialRequest(cause error) error {
+	return sdkerrors.NewCacheError(sdkconstants.ClientRequestCanceled, "credential request canceled or deadline exceeded", safeCredentialCause(cause))
+}
+
+// safeCredentialCause retains cancellation semantics without exposing upstream diagnostics.
+func safeCredentialCause(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func parseUTCDate(dateStr string) (time.Time, error) {
 	formats := []string{
 		time.RFC3339,
@@ -309,20 +387,20 @@ func parseUTCDate(dateStr string) (time.Time, error) {
 			return t, nil
 		}
 	}
-	return time.Time{}, fmt.Errorf("unable to parse date string: %s", dateStr)
+	return time.Time{}, errors.New("invalid expiration date")
 }
 
 func normalizeEndpoint(endpoint string) string {
 	endpoint = strings.TrimSpace(endpoint)
-	endpoint = strings.TrimRight(endpoint, "/")
-	if endpoint == "" {
-		return endpoint
-	}
-	lower := strings.ToLower(endpoint)
-	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+	if !strings.Contains(endpoint, "://") {
 		endpoint = "https://" + endpoint
 	}
-	return endpoint
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ""
+	}
+	return strings.TrimRight(u.String(), "/")
 }
 
 // summarizeBodyForError reports body size without exposing response contents.
@@ -337,10 +415,10 @@ func (p *IDaaSPamAwsCredentialsProvider) GetRoleArn() string {
 	return p.roleArn
 }
 
+// GetOIDCToken returns an empty string.
+//
+// Deprecated: Obtain an access token directly from the configured Core credential provider.
 func (p *IDaaSPamAwsCredentialsProvider) GetOIDCToken() string {
-	if v := p.oidcToken.Load(); v != nil {
-		return v.(string)
-	}
 	return ""
 }
 

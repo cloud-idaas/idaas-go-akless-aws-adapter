@@ -21,7 +21,7 @@ Go SDK for IDaaS (Identity as a Service) AKless AWS Adapter — Enables AK-free 
 1. The IDaaS Core SDK obtains an **OIDC Token** via machine-to-machine authentication
 2. This adapter sends the OIDC Token to the **PAM Developer API** to obtain AWS STS temporary credentials
 3. The temporary credentials are used to authenticate with **AWS services** (S3, DynamoDB, Lambda, EC2, SQS, etc.)
-4. Credentials are **automatically cached and refreshed** before expiration (dynamic prefetch at 1/3 remaining lifetime)
+4. Credential reads trigger refresh as needed. Core applies jitter to the prefetch and synchronous refresh thresholds.
 
 ## Features
 
@@ -35,18 +35,18 @@ Go SDK for IDaaS (Identity as a Service) AKless AWS Adapter — Enables AK-free 
 
 - Go >= 1.22. Use a supported, security-patched Go release for production.
 - Dependencies:
-  - github.com/cloud-idaas/idaas-go-core-sdk
+  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4
   - github.com/aws/aws-sdk-go-v2
 
 ## Installation
 
 ```bash
-go get github.com/cloud-idaas/idaas-go-akless-aws-adapter
+go get github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam
 ```
 
 ## Prerequisites
 
-This SDK depends on [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-core-sdk). You need to complete the IDaaS Core SDK initialization before using this adapter.
+Initialize the IDaaS Core factory before using a convenience constructor. With the explicit constructor, supply your own credential source, PAM endpoint, instance ID and role.
 
 1. Add and configure `idaas-go-core-sdk`, refer to [idaas-go-core-sdk README](https://github.com/cloud-idaas/idaas-go-core-sdk/blob/main/README.md) for details.
 
@@ -70,22 +70,24 @@ This SDK depends on [idaas-go-core-sdk](https://github.com/cloud-idaas/idaas-go-
    if err != nil {
        log.Fatalf("Failed to load IDaaS config: %v", err)
    }
-   if err := factory.GetInstance().Initialize(cfg); err != nil {
+   if err := factory.InitWithConfig(cfg); err != nil {
        log.Fatalf("Failed to initialize IDaaS: %v", err)
    }
    ```
 
 ## Quick Start
 
-The S3 example also needs the AWS configuration and S3 service modules. Install
-them in your application module before building the example:
+The provider and AWS configuration example support Go 1.22 with
+`github.com/aws/aws-sdk-go-v2/config@v1.29.9`. Run `go test ./...` in
+`examples/` to verify credential rotation with that configuration.
+
+The S3 example requires Go 1.24 or later. Install the tested service modules:
 
 ```bash
-go get github.com/aws/aws-sdk-go-v2/config github.com/aws/aws-sdk-go-v2/service/s3
+go get github.com/aws/aws-sdk-go-v2/config@v1.33.22 github.com/aws/aws-sdk-go-v2/service/s3@v1.116.1
 ```
 
-Choose service-module versions compatible with your application's Go toolchain;
-their minimum Go versions are independent of this adapter's Go 1.22 floor.
+Run `go test ./...` in `examples/s3/` to exercise rotation through an S3 client locally.
 
 ```go
 package main
@@ -108,7 +110,7 @@ func main() {
     if err != nil {
         log.Fatalf("Failed to load IDaaS config: %v", err)
     }
-    if err := factory.GetInstance().Initialize(idaasCfg); err != nil {
+    if err := factory.InitWithConfig(idaasCfg); err != nil {
         log.Fatalf("Failed to initialize IDaaS: %v", err)
     }
 
@@ -126,6 +128,9 @@ func main() {
     if err != nil {
         log.Fatalf("Failed to load config: %v", err)
     }
+
+    // Let PAM apply its refresh window and failure policy on each signing call.
+    cfg.Credentials = awsProvider
 
     // 4. Use any AWS service
     s3Client := s3.NewFromConfig(cfg)
@@ -146,6 +151,9 @@ func main() {
 | Function | Return Type | Description |
 |----------|-------------|-------------|
 | `pam.GetAwsCredentialsProvider(roleArn)` | `(*IDaaSPamAwsCredentialsProvider, error)` | Creates a provider using Core SDK Factory configuration |
+| `pam.GetAwsCredentialsProviderWithOptions(roleArn, options...)` | `(*IDaaSPamAwsCredentialsProvider, error)` | Overrides factory defaults, including the requested STS lifetime and refresh failure policy. |
+
+The Core-backed factory requires HTTPS unless Core was initialized with `allowInsecureEndpoint` for development. To switch instances, supply a credential source for the target instance. Explicitly passing only a nil source is a configuration error.
 
 ### IDaaSPamAwsCredentialsProvider
 
@@ -155,7 +163,7 @@ func main() {
 | `GetCredentials()` | `(*domain.AwsStsCredential, error)` | Returns an independent STS credential copy for custom use |
 | `GetCredentialsWithContext(ctx)` | `(*domain.AwsStsCredential, error)` | Same, with caller cancellation and deadline support |
 | `GetRoleArn()` | `string` | Returns the configured role ARN |
-| `GetOIDCToken()` | `string` | Returns the last used OIDC token |
+| `GetOIDCToken()` | `string` | Deprecated; returns an empty string. To obtain a token for an operation, call the Core provider’s `GetCredentialWithContext(ctx)`, check the error, then call `GetAccessToken()` on the returned credential. |
 | `GetIdaasInstanceId()` | `string` | Returns the IDaaS instance ID |
 | `GetDeveloperApiEndpoint()` | `string` | Returns the Developer API endpoint |
 | `GetConnectTimeout()` | `int` | Returns the connect timeout (ms) |
@@ -175,15 +183,25 @@ provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
 )
 ```
 
+Use `pam.WithCredentialProvider(coreProvider)` to pass a Core `provider.IDaaSCredentialProvider` directly. An explicit OIDC provider takes precedence in either option order.
+
 ## User-Agent
 
 Requests made by this adapter to IDaaS PAM include `idaas-go-core-sdk/<core-version>` and `idaas-go-akless-aws-adapter/<adapter-version>`. Each version comes from its own module build metadata, or an explicit `-ldflags -X` stamp; local source replacements use `0.0.0-dev`.
 
-The convenience factory inherits Core's hostname switch/alias, application name/version, and deployment label. Advanced constructors accept `WithUserAgentConfiguration(*config.HttpConfiguration)` from the Core config package; this option affects only User-Agent metadata. Existing timeout and TLS options retain their meanings. The header is validated and frozen during construction, including when a custom HTTP client is used.
+The convenience factory inherits Core's hostname switch/alias, application name/version, and deployment label. Advanced constructors accept `WithUserAgentConfiguration(*config.HttpConfiguration)` from the Core config package; this option affects only User-Agent metadata. The header is validated and built during construction.
 
 These are direct PAM REST calls, so they do not add an unused `idaas-go-pam-client-sdk` identifier. Core's own Token requests retain the Core identifier; cloud service SDKs continue to control their own request headers.
 
-All credential retrieval methods reject expired credentials with `StaleCredentialExpired`. A failed refresh may return cached credentials only before their expiration. PAM non-2xx responses produce Core `ClientError` (below 500) or `ServerError` (500 and above), retaining the service error code and request ID; `PamApiError` is the fallback code. Error messages include the HTTP status without echoing the response body.
+## Caching and migration
+
+`LoadDefaultConfig` wraps a supplied provider in an additional cache. Set `cfg.Credentials = awsProvider` before constructing service clients so PAM controls refresh timing and error propagation.
+
+Never log a formatted or serialized cloud SDK credential object.
+
+The earliest supplied deadline from PAM `accessCredentialExpiresAt` and STS `expiration` governs credential validity. An already-expired PAM response fails the refresh with `ExpiredPamCredential`. `WithFailureMode(enums.FailureModeStrict)` propagates errors in the waiting phase. `FailureModeLenient` permits fallback to a still-valid cached credential. Omitting the option preserves the existing policy.
+
+Missing required constructor options return Core `ConfigError`. For a PAM request failure, use `errors.As` to inspect the service code and request ID on Core `ClientError` or `ServerError`.
 
 ## Environment Variables
 
@@ -194,7 +212,6 @@ All credential retrieval methods reject expired credentials with `StaleCredentia
 
 ## Support and Feedback
 
-- **Email**: cloudidaas@list.alibaba-inc.com
 - **Issues**: [Submit an Issue](https://github.com/cloud-idaas/idaas-go-akless-aws-adapter/issues)
 
 ## License

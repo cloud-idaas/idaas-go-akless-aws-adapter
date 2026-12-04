@@ -1,5 +1,3 @@
-//go:build ignore
-
 // Sample: Use IDaaS PAM AKless authentication to access Amazon S3.
 //
 // Prerequisites:
@@ -12,12 +10,21 @@ import (
 	"fmt"
 	"log"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	exampleconfig "github.com/cloud-idaas/idaas-go-akless-aws-adapter/examples"
 	"github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam"
 	idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
 	"github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
+
+func newS3Client(ctx context.Context, provider aws.CredentialsProvider, region string) (*s3.Client, error) {
+	cfg, err := exampleconfig.Load(ctx, provider, region)
+	if err != nil {
+		return nil, err
+	}
+	return s3.NewFromConfig(cfg), nil
+}
 
 func main() {
 	// 1. Initialize IDaaS Core SDK
@@ -25,7 +32,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to load IDaaS config: %v", err)
 	}
-	if err := factory.GetInstance().Initialize(idaasCfg); err != nil {
+	if err := factory.InitWithConfig(idaasCfg); err != nil {
 		log.Fatalf("Failed to initialize IDaaS: %v", err)
 	}
 
@@ -36,18 +43,15 @@ func main() {
 		log.Fatalf("Failed to create AWS credentials provider: %v", err)
 	}
 
-	// 3. Create AWS SDK config with IDaaS credentials
-	awsCfg, err := awsconfig.LoadDefaultConfig(context.TODO(),
-		awsconfig.WithCredentialsProvider(awsProvider),
-		awsconfig.WithRegion("us-east-1"),
-	)
+	// 3. Create the S3 client with IDaaS credentials.
+	ctx := context.Background()
+	s3Client, err := newS3Client(ctx, awsProvider, "us-east-1")
 	if err != nil {
 		log.Fatalf("Failed to load AWS config: %v", err)
 	}
 
-	// 4. Create S3 client and list buckets
-	s3Client := s3.NewFromConfig(awsCfg)
-	output, err := s3Client.ListBuckets(context.TODO(), &s3.ListBucketsInput{})
+	// 4. List buckets.
+	output, err := s3Client.ListBuckets(ctx, &s3.ListBucketsInput{})
 	if err != nil {
 		log.Fatalf("Failed to list buckets: %v", err)
 	}

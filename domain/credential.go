@@ -24,3 +24,9 @@ func (c *AwsStsCredential) GetSessionToken() string {
 func (c *AwsStsCredential) GetExpiration() time.Time {
 	return c.Expiration
 }
+
+// String omits the credential fields from formatted diagnostics.
+func (AwsStsCredential) String() string { return "AwsStsCredential{redacted}" }
+
+// GoString also redacts Go-syntax formatting.
+func (c AwsStsCredential) GoString() string { return c.String() }

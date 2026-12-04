@@ -6,6 +6,7 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -18,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go-version: ["1.22.x", "stable"]
+        go-version: ["1.22.x", "1.24.x", "stable"]
     env:
       GOTOOLCHAIN: local
     steps:
@@ -28,7 +29,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go-version }}
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            examples/go.sum
+            examples/s3/go.sum
+      - name: Test release tag rules
+        run: sh scripts/test-release-version.sh
+      - name: Test release module contents
+        run: sh scripts/test-verify-release.sh
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
       - name: Verify dependencies
@@ -38,6 +46,15 @@ jobs:
           go build -mod=readonly ./...
           go vet ./...
           go vet -tags=integration ./...
+      - name: Test AWS SDK configuration and rotation
+        working-directory: examples
+        run: go test -mod=readonly -race -count=1 ./...
+      - name: Build and test the S3 integration
+        if: matrix.go-version != '1.22.x'
+        working-directory: examples/s3
+        run: |
+          go build -mod=readonly -o "$RUNNER_TEMP/akless-s3-example" .
+          go test -mod=readonly -race -count=1 ./...
       - name: Race tests and coverage
         run: |
           go test -mod=readonly -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...
@@ -53,6 +70,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            examples/go.sum
+            examples/s3/go.sum
       - name: Scan reachable vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Scan the AWS configuration example
+        working-directory: examples
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Scan the S3 example
+        working-directory: examples/s3
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

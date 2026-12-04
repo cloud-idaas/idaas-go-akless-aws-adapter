@@ -26,30 +26,19 @@ canonical tag (`vMAJOR.MINOR.PATCH`, optionally with a prerelease suffix) and
 The current module path supports major versions 0 and 1.
 
 ```sh
+sh scripts/release-version.sh "$version"
 git tag -a "$version" "$revision" -m "$version"
 git push https://github.com/cloud-idaas/idaas-go-akless-aws-adapter.git "refs/tags/$version"
 ```
 
-The Go module is distributed by its Git tag. This repository's CI does not
-create tags or Releases. If creating a GitHub Release manually, mark beta,
-alpha and RC tags as prereleases. Never move a published tag; fixes use a new
-version.
+The Go module is distributed by its Git tag. The [tag workflow](.github/workflows/release.yml) reruns CI and verifies that a fresh consumer resolves the exact tag, matches the Go module checksum of the checked-out commit, and compiles the published package. GitHub Release creation stays manual. Mark alpha, beta and RC releases as prereleases. Publish fixes under a new tag.
 
 ## Verify the published module
 
-Keep `version` set to the published tag and build a fresh consumer outside
-the repository, without a workspace or local replacements:
+From the tagged checkout, run the same consumer check as CI. Both Go 1.22 and stable run this check with an empty module cache and workspace mode disabled:
 
 ```sh
-consumer_dir="$(mktemp -d)"
-(
-  cd "$consumer_dir"
-  GOWORK=off go mod init example.com/aws-adapter-consumer
-  GOWORK=off go get "github.com/cloud-idaas/idaas-go-akless-aws-adapter@$version"
-  printf 'package main\nimport _ "github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam"\nfunc main() {}\n' > main.go
-  GOWORK=off go build -mod=readonly ./...
-  GOWORK=off go mod verify
-)
+sh scripts/verify-release.sh "$version"
 ```
 
 Verify both the supported minimum and a current patched toolchain before

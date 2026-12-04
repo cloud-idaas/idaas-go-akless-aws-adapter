@@ -15,12 +15,14 @@ is not a supported release.
 
 ## Credential handling
 
+Keep native cloud SDK credential objects, adapter credential fields and getter values out of logs and serialized diagnostics.
+
 - Use trusted endpoints, HTTPS and certificate verification.
 - Grant the PAM role only the cloud permissions required by the application.
 - Keep Go and dependencies supported and security-patched. Go 1.22 is the
   source compatibility floor, not the recommended production runtime.
 - Never commit or log IDaaS tokens, access keys, STS secrets or raw responses.
-- Caller-supplied HTTP clients and credential providers must preserve
+- Caller-supplied credential providers must preserve
   cancellation, expiration and credential protection requirements.
 
 See [RELEASE.md](RELEASE.md) for release checks.

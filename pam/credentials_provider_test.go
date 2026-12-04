@@ -18,6 +18,7 @@ import (
 	sdkconstants "github.com/cloud-idaas/idaas-go-core-sdk/constants"
 	sdkcredential "github.com/cloud-idaas/idaas-go-core-sdk/credential"
 	sdkdomain "github.com/cloud-idaas/idaas-go-core-sdk/domain"
+	sdkerrors "github.com/cloud-idaas/idaas-go-core-sdk/errors"
 	sdkhttp "github.com/cloud-idaas/idaas-go-core-sdk/http"
 	"github.com/cloud-idaas/idaas-go-core-sdk/provider"
 )
@@ -224,14 +225,15 @@ func stsResponseBody(t *testing.T, expiration string) []byte {
 	return b
 }
 
-func newTestProvider(t *testing.T, httpFn func(callNo int, ctx context.Context, req *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error)) (*IDaaSPamAwsCredentialsProvider, *fakeHttpClient, *fakeOidcTokenProvider) {
+func newTestProvider(t *testing.T, httpFn func(callNo int, ctx context.Context, req *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error), options ...CredentialsProviderOption) (*IDaaSPamAwsCredentialsProvider, *fakeHttpClient, *fakeOidcTokenProvider) {
 	t.Helper()
-	p, err := NewIDaaSPamAwsCredentialsProvider(
+	defaults := []CredentialsProviderOption{
 		WithRoleArn("arn:aws:iam::123456789012:role/test-role"),
 		WithIdaasInstanceId("eiam_inst_test"),
 		WithDeveloperApiEndpoint("https://developerapi.example.com"),
 		WithOidcTokenProvider(&fakeOidcTokenProvider{token: "test-oidc-token"}),
-	)
+	}
+	p, err := NewIDaaSPamAwsCredentialsProvider(append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("NewIDaaSPamAwsCredentialsProvider: %v", err)
 	}
@@ -268,8 +270,10 @@ func TestNewProviderValidation(t *testing.T) {
 				opts = append(opts, o)
 			}
 		}
-		if _, err := NewIDaaSPamAwsCredentialsProvider(opts...); err == nil {
-			t.Errorf("%s: expected error, got nil", tc.name)
+		_, err := NewIDaaSPamAwsCredentialsProvider(opts...)
+		var configErr *sdkerrors.ConfigError
+		if !errors.As(err, &configErr) || configErr.Code != "InvalidParameter" {
+			t.Errorf("%s: expected InvalidParameter ConfigError, got %T", tc.name, err)
 		}
 	}
 }
@@ -298,6 +302,9 @@ func TestGetCredentialsSuccessAndCaching(t *testing.T) {
 	if oidc.callCount() != 1 {
 		t.Errorf("expected 1 OIDC call, got %d", oidc.callCount())
 	}
+	if p.GetOIDCToken() != "" {
+		t.Fatal("provider exposed the PAM bearer token after refresh")
+	}
 
 	// 请求内容校验：Authorization 头与查询参数
 	hc.mu.Lock()
@@ -307,7 +314,7 @@ func TestGetCredentialsSuccessAndCaching(t *testing.T) {
 		t.Fatal("no request recorded")
 	}
 	if got := req.Headers[sdkconstants.HeaderAuthorization]; got != "Bearer test-oidc-token" {
-		t.Errorf("Authorization header = %q", got)
+		t.Error("unexpected Authorization header")
 	}
 	if got := req.QueryParams.Get(adapterconstants.CloudAccountRoleExternalId); got != "arn:aws:iam::123456789012:role/test-role" {
 		t.Errorf("cloudAccountRoleExternalId = %q", got)
@@ -438,8 +445,9 @@ func TestAlreadyExpiredCredentialIsRejected(t *testing.T) {
 	})
 	for i := 0; i < 2; i++ {
 		cred, err := p.GetCredentials()
-		if cred != nil || err == nil {
-			t.Fatal("already-expired PAM response must be rejected")
+		var expired *sdkerrors.CredentialError
+		if cred != nil || !errors.As(err, &expired) || expired.Code != adapterconstants.ExpiredPamCredential {
+			t.Fatalf("already-expired PAM response returned %T: %v", err, err)
 		}
 	}
 }

@@ -26,7 +26,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -54,7 +53,7 @@ func requireIntegration(t *testing.T) (*idaasconfig.IDaaSClientConfig, string) {
 		t.Fatal("缺 AWS_ROLE_ARN：PAM 中配置的 AWS 账号角色 ARN，" +
 			"形如 arn:aws:iam::<uid>:role/<name>（兼容旧名 IDAAS_ROLE_ARN）")
 	}
-	if !strings.HasPrefix(roleArn, "arn:aws:iam::") {
+	if !strings.HasPrefix(roleArn, "arn:aws:iam::") && !strings.HasPrefix(roleArn, "arn:aws-cn:iam::") && !strings.HasPrefix(roleArn, "arn:aws-us-gov:iam::") {
 		t.Logf("警告：AWS_ROLE_ARN 不是标准 AWS IAM role ARN 形态：%s", roleArn)
 	}
 
@@ -123,19 +122,6 @@ func missingCredentialInputs(cfg *idaasconfig.IDaaSClientConfig) string {
 	return "集成测试还缺：\n  " + strings.Join(missing, "\n  ")
 }
 
-// redact 输出"前缀 + 长度 + SHA256 前 8 位"，可跨行关联又不把凭证原文送进测试日志。
-func redact(s string) string {
-	if s == "" {
-		return "(empty)"
-	}
-	prefix := s
-	if len(prefix) > 4 {
-		prefix = prefix[:4]
-	}
-	sum := sha256.Sum256([]byte(s))
-	return fmt.Sprintf("%s**(len=%d,sha256=%x)", prefix, len(s), sum[:4])
-}
-
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if v != "" {
@@ -161,13 +147,6 @@ func containsAny(haystack string, needles ...string) bool {
 		}
 	}
 	return false
-}
-
-func firstChars(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }
 
 // ---- TestIntegration_ConfigWiring：离线校验配置结构本身（不访问网络、不要求密钥） ----
@@ -241,16 +220,15 @@ func TestIntegration_AwsStsCredential(t *testing.T) {
 		t.Fatalf("GetCredentialsWithContext 失败：%v", err)
 	}
 	if cred.GetAccessKeyId() == "" || cred.GetSecretAccessKey() == "" || cred.GetSessionToken() == "" {
-		t.Fatalf("PAM 返回的凭证字段不完整：%+v", cred)
+		t.Fatal("PAM 返回的凭证字段不完整")
 	}
 	if !cred.GetExpiration().After(time.Now()) {
 		t.Errorf("PAM 返回的凭证已过期：expiration=%s", cred.GetExpiration())
 	}
-	t.Logf("AccessKeyId=%s SecretAccessKey=%s SessionToken=%s expiration=%s",
-		redact(cred.GetAccessKeyId()), redact(cred.GetSecretAccessKey()), redact(cred.GetSessionToken()), cred.GetExpiration())
+	t.Logf("STS expires at %s", cred.GetExpiration())
 
-	if provider.GetOIDCToken() == "" {
-		t.Error("刷新后应记录最近一次使用的 OIDC Token")
+	if provider.GetOIDCToken() != "" {
+		t.Fatal("provider exposed the PAM bearer token")
 	}
 	if provider.GetRoleArn() != roleArn {
 		t.Errorf("GetRoleArn=%q，期望 %q", provider.GetRoleArn(), roleArn)
@@ -283,12 +261,12 @@ func TestIntegration_Retrieve(t *testing.T) {
 		t.Fatalf("Retrieve 失败：%v", err)
 	}
 	if awsCred.AccessKeyID == "" || awsCred.SecretAccessKey == "" || awsCred.SessionToken == "" {
-		t.Fatalf("Retrieve 返回的 aws.Credentials 字段不完整：%+v", awsCred)
+		t.Fatal("Retrieve 返回的 aws.Credentials 字段不完整")
 	}
 	if awsCred.Expired() {
-		t.Errorf("Retrieve 返回了已过期凭证：%+v", awsCred)
+		t.Error("Retrieve 返回了已过期凭证")
 	}
-	t.Logf("Retrieve OK：AccessKeyId=%s canExpire=%v expires=%s", redact(awsCred.AccessKeyID), awsCred.CanExpire, awsCred.Expires)
+	t.Logf("Retrieve OK：canExpire=%v expires=%s", awsCred.CanExpire, awsCred.Expires)
 }
 
 // ---- TestIntegration_CallerContextBoundsWait：调用方 ctx 必须参与凭证等待，取消即返回 ----
@@ -309,10 +287,10 @@ func TestIntegration_CallerContextBoundsWait(t *testing.T) {
 	elapsed := time.Since(start)
 
 	if err == nil {
-		t.Fatalf("已取消的 ctx 不应取到凭证，got %+v", cred)
+		t.Fatal("已取消的 ctx 不应取到凭证")
 	}
 	if cred != nil {
-		t.Errorf("已取消的 ctx 却返回了凭证：%+v", cred)
+		t.Error("已取消的 ctx 却返回了凭证")
 	}
 	if elapsed > 5*time.Second {
 		t.Errorf("ctx 取消后仍在干等刷新：耗时 %s", elapsed)
@@ -359,31 +337,25 @@ func TestIntegration_AwsApiProbe(t *testing.T) {
 	}
 
 	if status == http.StatusOK {
-		re := regexp.MustCompile(`<(Account|Arn|UserId)>([^<]+)</(Account|Arn|UserId)>`)
-		fields := map[string]string{}
-		for _, m := range re.FindAllStringSubmatch(body, -1) {
-			fields[m[1]] = m[2]
-		}
-		t.Logf("STS GetCallerIdentity 成功（region=%s）：Account=%s Arn=%s UserId=%s",
-			region, fields["Account"], fields["Arn"], redact(fields["UserId"]))
+		t.Logf("STS GetCallerIdentity succeeded in %s", region)
 		return
 	}
 
 	switch {
 	case containsAny(body, "ExpiredToken", "InvalidClientTokenId", "SignatureDoesNotMatch",
 		"IncompleteSignature", "MalformedCertificate", "UnrecognizedClientException"):
-		t.Errorf("凭证/签名被 AWS 拒绝（HTTP %d），链路有问题：%s", status, firstChars(body, 512))
+		t.Errorf("凭证/签名被 AWS 拒绝（HTTP %d）", status)
 	case containsAny(body, "AccessDenied"):
-		t.Logf("已通过身份认证、仅被权限策略拒绝 ⇒ akless 链路端到端可用：%s", firstChars(body, 512))
+		t.Log("AWS denied access to the probe operation")
 	default:
-		t.Errorf("STS 返回未预期结果（HTTP %d）：%s", status, firstChars(body, 512))
+		t.Errorf("STS 返回未预期结果（HTTP %d）", status)
 	}
 }
 
 // stsGetCallerIdentity 用 SigV4（仅标准库实现，避免为测试引入 service/sts 依赖）
-// 调用 sts.<region>.amazonaws.com 的 GetCallerIdentity。
+// Select the regional STS endpoint, including the China partition.
 func stsGetCallerIdentity(ctx context.Context, cred *domain.AwsStsCredential, region string) (int, string, error) {
-	host := fmt.Sprintf("sts.%s.amazonaws.com", region)
+	host := stsProbeHost(region)
 	payload := "Action=GetCallerIdentity&Version=2011-06-15"
 	contentType := "application/x-www-form-urlencoded;charset=utf-8"
 
@@ -444,4 +416,25 @@ func hmacSha256(key []byte, data string) []byte {
 	m := hmac.New(sha256.New, key)
 	m.Write([]byte(data))
 	return m.Sum(nil)
+}
+
+func stsProbeHost(region string) string {
+	suffix := "amazonaws.com"
+	if strings.HasPrefix(region, "cn-") {
+		suffix = "amazonaws.com.cn"
+	}
+	return fmt.Sprintf("sts.%s.%s", region, suffix)
+}
+
+func TestSTSProbeHost(t *testing.T) {
+	for _, tc := range []struct{ region, host string }{
+		{"cn-north-1", "sts.cn-north-1.amazonaws.com.cn"},
+		{"cn-northwest-1", "sts.cn-northwest-1.amazonaws.com.cn"},
+		{"ap-southeast-1", "sts.ap-southeast-1.amazonaws.com"},
+		{"us-gov-west-1", "sts.us-gov-west-1.amazonaws.com"},
+	} {
+		if got := stsProbeHost(tc.region); got != tc.host {
+			t.Errorf("STS endpoint for %s = %s, want %s", tc.region, got, tc.host)
+		}
+	}
 }
