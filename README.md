@@ -35,7 +35,8 @@ Go SDK for IDaaS (Identity as a Service) AKless AWS Adapter — Enables AK-free 
 
 - Go >= 1.22. Use a supported, security-patched Go release for production.
 - Dependencies:
-  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4
+  - This branch targets Core `v0.1.1-beta.0` for `factory.GetProxyConfig` and `http.NewDefaultHttpClientWithProxy`. For local testing, include both SDK modules in a Go workspace. The public `v0.1.0-beta.4` lacks these APIs.
+  - Credential caching relies on Core’s `CacheError.Is` to identify expired values with a refresh failure. Keep replacements and vendored copies consistent with the declared Core version.
   - github.com/aws/aws-sdk-go-v2
 
 ## Installation
@@ -62,15 +63,10 @@ Initialize the IDaaS Core factory before using a convenience constructor. With t
 
    ```go
    import (
-       idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
        "github.com/cloud-idaas/idaas-go-core-sdk/factory"
    )
 
-   cfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-   if err != nil {
-       log.Fatalf("Failed to load IDaaS config: %v", err)
-   }
-   if err := factory.InitWithConfig(cfg); err != nil {
+   if err := factory.Init(); err != nil {
        log.Fatalf("Failed to initialize IDaaS: %v", err)
    }
    ```
@@ -98,27 +94,33 @@ import (
     "log"
 
     "github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam"
-    idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
     "github.com/cloud-idaas/idaas-go-core-sdk/factory"
     awsconfig "github.com/aws/aws-sdk-go-v2/config"
     "github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func main() {
-    // 1. Initialize IDaaS Core SDK
-    idaasCfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-    if err != nil {
-        log.Fatalf("Failed to load IDaaS config: %v", err)
+    if err := run(); err != nil {
+        log.Fatal(err)
     }
-    if err := factory.InitWithConfig(idaasCfg); err != nil {
-        log.Fatalf("Failed to initialize IDaaS: %v", err)
+}
+
+func run() error {
+    // 1. Initialize IDaaS Core SDK
+    if err := factory.Init(); err != nil {
+        return fmt.Errorf("Failed to initialize IDaaS: %w", err)
     }
 
     // 2. Create AWS credentials provider
     awsProvider, err := pam.GetAwsCredentialsProviderWithOptions("your-role-arn", pam.WithDurationSeconds(1800))
     if err != nil {
-        log.Fatalf("Failed to create provider: %v", err)
+        return fmt.Errorf("Failed to create provider: %w", err)
     }
+    defer func() {
+        if err := awsProvider.Close(); err != nil {
+            log.Printf("Close AWS credentials provider: %v", err)
+        }
+    }()
 
     // 3. Create AWS SDK config with IDaaS credentials
     cfg, err := awsconfig.LoadDefaultConfig(context.TODO(),
@@ -126,7 +128,7 @@ func main() {
         awsconfig.WithRegion("us-east-1"),
     )
     if err != nil {
-        log.Fatalf("Failed to load config: %v", err)
+        return fmt.Errorf("Failed to load config: %w", err)
     }
 
     // Let PAM apply its refresh window and failure policy on each signing call.
@@ -136,11 +138,12 @@ func main() {
     s3Client := s3.NewFromConfig(cfg)
     output, err := s3Client.ListBuckets(context.TODO(), &s3.ListBucketsInput{})
     if err != nil {
-        log.Fatalf("Failed to list buckets: %v", err)
+        return fmt.Errorf("Failed to list buckets: %w", err)
     }
     for _, bucket := range output.Buckets {
         fmt.Println(*bucket.Name)
     }
+    return nil
 }
 ```
 
@@ -151,9 +154,13 @@ func main() {
 | Function | Return Type | Description |
 |----------|-------------|-------------|
 | `pam.GetAwsCredentialsProvider(roleArn)` | `(*IDaaSPamAwsCredentialsProvider, error)` | Creates a provider using Core SDK Factory configuration |
-| `pam.GetAwsCredentialsProviderWithOptions(roleArn, options...)` | `(*IDaaSPamAwsCredentialsProvider, error)` | Overrides factory defaults, including the requested STS lifetime and refresh failure policy. |
+| `pam.GetAwsCredentialsProviderWithOptions(roleArn, options...)` | `(*IDaaSPamAwsCredentialsProvider, error)` | Overrides factory defaults, including timeouts, TLS verification, proxy settings, STS duration, and refresh failure policy. |
 
-The Core-backed factory requires HTTPS unless Core was initialized with `allowInsecureEndpoint` for development. To switch instances, supply a credential source for the target instance. Explicitly passing only a nil source is a configuration error.
+The convenience factory inherits Core's `httpConfiguration` (`connectTimeout`, `readTimeout`) and `factory.GetProxyConfig()` routing (`useHttpsProxy`/`httpsProxy`, `useEnvProxy`, or `IDAAS_USE_HTTPS_PROXY`/`HTTPS_PROXY`). The Core-backed factory requires HTTPS unless Core was initialized with `allowInsecureEndpoint` for development. To switch instances, supply a credential source for the target instance. Explicitly passing only a nil source is a configuration error.
+
+Use `IDAAS_USE_HTTPS_PROXY=true` and `HTTPS_PROXY` for environment-based routing. Core ignores general `NO_PROXY` rules and connects directly to instance metadata, including the EC2 IPv6 metadata address. The default Core client provides a resolved route. Custom Core clients control their own routing. Pass the same client with `WithHttpClient` to share its CA, tracing, and connection pool with PAM. The built-in PAM client verifies certificates unless explicitly disabled with `WithUnsafeIgnoreSSLCert(true)`.
+
+With the factory, omit `WithUseEnvProxy` to keep the inherited proxy route. Passing `WithUseEnvProxy(false)` clears inherited file proxy settings and selects a direct connection unless subsequent options enable explicit routing and set its proxy URL.
 
 ### IDaaSPamAwsCredentialsProvider
 
@@ -168,6 +175,7 @@ The Core-backed factory requires HTTPS unless Core was initialized with `allowIn
 | `GetDeveloperApiEndpoint()` | `string` | Returns the Developer API endpoint |
 | `GetConnectTimeout()` | `int` | Returns the connect timeout (ms) |
 | `GetReadTimeout()` | `int` | Returns the read timeout (ms) |
+| `Close()` | `error` | Releases idle HTTP connections and cache supplier resources (idempotent) |
 
 ### Constructor (Advanced)
 
@@ -180,10 +188,14 @@ provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
     // pam.WithDurationSeconds(3600), // Optional, 900 to 43200 seconds. Omit to use the service default.
     pam.WithConnectTimeout(5000),  // optional, default 5000ms
     pam.WithReadTimeout(10000),    // optional, default 10000ms
+    pam.WithUnsafeIgnoreSSLCert(false),
+    // pam.WithHttpsProxy("http://proxy.example.com:3128"),
 )
 ```
 
 Use `pam.WithCredentialProvider(coreProvider)` to pass a Core `provider.IDaaSCredentialProvider` directly. An explicit OIDC provider takes precedence in either option order.
+
+With an injected HTTP client, timeout getters report the provider configuration. The injected client controls actual request deadlines. Call `Close()` after all consumers have stopped requesting credentials.
 
 ## User-Agent
 
@@ -198,6 +210,8 @@ These are direct PAM REST calls, so they do not add an unused `idaas-go-pam-clie
 `LoadDefaultConfig` wraps a supplied provider in an additional cache. Set `cfg.Credentials = awsProvider` before constructing service clients so PAM controls refresh timing and error propagation.
 
 Never log a formatted or serialized cloud SDK credential object.
+
+Pass `pam.WithHttpClient(client)` to the constructor or to `GetAwsCredentialsProviderWithOptions` to reuse a Core HTTP client for PAM requests. The caller manages its lifetime, proxy, TLS and timeouts. Configure deadlines on the client or pass a bounded context to Retrieve. Return Core SDK errors to preserve detailed transport classifications. Unclassified client errors receive a generic diagnostic to keep URLs and credentials private. Omitting the option or passing nil uses the provider-managed default client.
 
 The earliest supplied deadline from PAM `accessCredentialExpiresAt` and STS `expiration` governs credential validity. An already-expired PAM response fails the refresh with `ExpiredPamCredential`. `WithFailureMode(enums.FailureModeStrict)` propagates errors in the waiting phase. `FailureModeLenient` permits fallback to a still-valid cached credential. Omitting the option preserves the existing policy.
 

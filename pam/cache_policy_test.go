@@ -127,7 +127,7 @@ func TestExplicitFailureMode(t *testing.T) {
 				if n == 1 {
 					return &sdkdomain.HttpResponse{StatusCode: 200, Body: stsResponseBody(t, expiration)}, nil
 				}
-				return &sdkdomain.HttpResponse{StatusCode: 503}, nil
+				return &sdkdomain.HttpResponse{StatusCode: 503, Headers: map[string][]string{"X-IDaaS-Request-ID": {"req-refresh"}}}, nil
 			}, WithFailureMode(mode))
 			if _, err := p.GetCredentials(); err != nil {
 				t.Fatal(err)
@@ -148,6 +148,10 @@ func TestExplicitFailureMode(t *testing.T) {
 			clock.advance(time.Minute)
 			if cred, err = p.GetCredentials(); cred != nil || err == nil {
 				t.Fatal("a credential must not be delivered at hard expiry")
+			}
+			var refreshErr *sdkerrors.ServerError
+			if !errors.As(err, &refreshErr) || refreshErr.StatusCode != 503 || sdkerrors.RequestIdOf(err) != "req-refresh" {
+				t.Fatalf("凭据过期后丢失刷新失败原因：%v", err)
 			}
 		})
 	}

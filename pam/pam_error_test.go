@@ -66,3 +66,25 @@ func getPamFailure(t *testing.T, response *sdkdomain.HttpResponse) error {
 	}
 	return err
 }
+
+func TestPamErrorRejectsUnsafeMetadata(t *testing.T) {
+	response := &sdkdomain.HttpResponse{StatusCode: 403, Body: []byte(`{"error":"invalid code"}`),
+		Headers: map[string][]string{"X-IDaaS-Request-ID": {"req-good\ninjected"}}}
+	err := getPamFailure(t, response)
+	if !sdkerrors.HasCode(err, "PamApiError") || sdkerrors.RequestIdOf(err) != "" {
+		t.Fatalf("错误码或请求 ID 未经校验：%v", err)
+	}
+}
+
+func TestPamErrorKeepsValidFallbackID(t *testing.T) {
+	response := &sdkdomain.HttpResponse{
+		StatusCode: 403,
+		Headers: map[string][]string{
+			"X-IDaaS-Request-ID": {"invalid id"},
+			"X-Request-Id":       {"req-valid"},
+		},
+	}
+	if got := sdkerrors.RequestIdOf(getPamFailure(t, response)); got != "req-valid" {
+		t.Fatalf("未保留合法的请求 ID，实际值为 %q", got)
+	}
+}

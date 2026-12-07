@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	exampleconfig "github.com/cloud-idaas/idaas-go-akless-aws-adapter/examples"
 	"github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam"
-	idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
 	"github.com/cloud-idaas/idaas-go-core-sdk/factory"
 )
 
@@ -27,33 +26,40 @@ func newS3Client(ctx context.Context, provider aws.CredentialsProvider, region s
 }
 
 func main() {
-	// 1. Initialize IDaaS Core SDK
-	idaasCfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-	if err != nil {
-		log.Fatalf("Failed to load IDaaS config: %v", err)
+	if err := run(); err != nil {
+		log.Fatal(err)
 	}
-	if err := factory.InitWithConfig(idaasCfg); err != nil {
-		log.Fatalf("Failed to initialize IDaaS: %v", err)
+}
+
+func run() error {
+	// 1. Initialize IDaaS Core SDK
+	if err := factory.Init(); err != nil {
+		return fmt.Errorf("Failed to initialize IDaaS: %w", err)
 	}
 
 	// 2. Create AWS credentials provider via factory
 	// Omit WithDurationSeconds (or use GetAwsCredentialsProvider) for the PAM default.
 	awsProvider, err := pam.GetAwsCredentialsProviderWithOptions("your-role-arn", pam.WithDurationSeconds(1800))
 	if err != nil {
-		log.Fatalf("Failed to create AWS credentials provider: %v", err)
+		return fmt.Errorf("Failed to create AWS credentials provider: %w", err)
 	}
+	defer func() {
+		if err := awsProvider.Close(); err != nil {
+			log.Printf("Close AWS credentials provider: %v", err)
+		}
+	}()
 
 	// 3. Create the S3 client with IDaaS credentials.
 	ctx := context.Background()
 	s3Client, err := newS3Client(ctx, awsProvider, "us-east-1")
 	if err != nil {
-		log.Fatalf("Failed to load AWS config: %v", err)
+		return fmt.Errorf("Failed to load AWS config: %w", err)
 	}
 
 	// 4. List buckets.
 	output, err := s3Client.ListBuckets(ctx, &s3.ListBucketsInput{})
 	if err != nil {
-		log.Fatalf("Failed to list buckets: %v", err)
+		return fmt.Errorf("Failed to list buckets: %w", err)
 	}
 
 	fmt.Println("=== S3 Buckets ===")
@@ -61,4 +67,5 @@ func main() {
 		fmt.Printf("  %s (created: %s)\n", *bucket.Name, bucket.CreationDate)
 	}
 	fmt.Printf("Total: %d buckets\n", len(output.Buckets))
+	return nil
 }

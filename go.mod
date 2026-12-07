@@ -6,7 +6,7 @@ toolchain go1.22.2
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.36.3
-	github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4
+	github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0
 )
 
 require (

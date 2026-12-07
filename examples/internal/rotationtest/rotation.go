@@ -63,6 +63,11 @@ func Check(t *testing.T, consumer func(context.Context, aws.CredentialsProvider)
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() {
+				if err := p.Close(); err != nil {
+					t.Errorf("关闭凭证提供器失败：%v", err)
+				}
+			})
 			ctx := context.Background()
 			credentials, err := consumer(ctx, p)
 			if err != nil {

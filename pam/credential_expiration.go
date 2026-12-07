@@ -24,7 +24,7 @@ func credentialExpiration(parent, token map[string]interface{}) (time.Time, erro
 		earliest = parsed
 		hasDeadline = true
 	}
-	if raw, ok := parent["accessCredentialExpiresAt"]; ok {
+	if raw, ok := parent[adapterconstants.AccessCredentialExpiresAt]; ok {
 		seconds, valid := raw.(float64)
 		if !valid || seconds != math.Trunc(seconds) || seconds < -62135596800 || seconds > 253402300799 {
 			return time.Time{}, sdkerrors.NewCredentialError("ParseError", "invalid accessCredentialExpiresAt", nil)

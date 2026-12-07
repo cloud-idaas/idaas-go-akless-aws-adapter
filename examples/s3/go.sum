@@ -36,6 +36,8 @@ github.com/aws/smithy-go v1.28.10 h1:SfPnj8fGCVAI/P5YC4/1JjuMsucbPp2dROnSTYNo2PE
 github.com/aws/smithy-go v1.28.10/go.mod h1:YE2RhdIuDbA5E5bTdciG9KrW3+TiEONeUWCqxX9i1Fc=
 github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4 h1:OtNpBMWGmVeTa4P9oZiB+BwWQraMq+ao0cMtZc9k5BA=
 github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4/go.mod h1:WAzOoG/8BljdIsCqsv3ne6efqMa00AaF/gXs65vk4Hs=
+github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0 h1:N2U/JXzK0iyXhwRpR5WrUACDAIvhW6NnzRJp/CUVuwQ=
+github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0/go.mod h1:WAzOoG/8BljdIsCqsv3ne6efqMa00AaF/gXs65vk4Hs=
 github.com/golang-jwt/jwt/v4 v4.5.2 h1:YtQM7lnr8iZ+j5q71MGKkNw9Mn7AjHM68uc9g5fXeUI=
 github.com/golang-jwt/jwt/v4 v4.5.2/go.mod h1:m21LjoU+eqJr34lmDMbreY2eSTRJ1cv77w39/MY0Ch0=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=

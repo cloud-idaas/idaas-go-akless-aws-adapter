@@ -26,7 +26,7 @@ func (a *oidcTokenAdapter) GetOidcTokenWithContext(ctx context.Context) (string,
 	if err != nil {
 		return "", err
 	}
-	if nonNilCredential(cred) == nil {
+	if nonNilInterface(cred) == nil {
 		return "", errors.New("Core credential provider returned no credential")
 	}
 	return cred.GetAccessToken(), nil
@@ -56,6 +56,27 @@ func GetAwsCredentialsProviderWithOptions(roleArn string, options ...Credentials
 		WithRoleArn(roleArn),
 		WithUserAgentConfiguration(coreConfig.HttpConfiguration),
 	}
+	if coreConfig.HttpConfiguration != nil {
+		if coreConfig.HttpConfiguration.ConnectTimeout > 0 {
+			defaults = append(defaults, WithConnectTimeout(coreConfig.HttpConfiguration.ConnectTimeout))
+		}
+		if coreConfig.HttpConfiguration.ReadTimeout > 0 {
+			defaults = append(defaults, WithReadTimeout(coreConfig.HttpConfiguration.ReadTimeout))
+		}
+	}
+	// Share Core's resolved proxy snapshot so Token and PAM STS follow identical routing.
+	proxyCfg := factory.GetProxyConfig()
+	if proxyCfg != nil {
+		if proxyCfg.UseEnvProxy != nil {
+			defaults = append(defaults, WithUseEnvProxy(*proxyCfg.UseEnvProxy))
+		}
+		if proxyCfg.UseHttpsProxy != nil {
+			defaults = append(defaults, WithUseHttpsProxy(*proxyCfg.UseHttpsProxy))
+		}
+		if proxyCfg.HttpsProxy != nil && (proxyCfg.UseHttpsProxy == nil || *proxyCfg.UseHttpsProxy) {
+			defaults = append(defaults, WithHttpsProxy(*proxyCfg.HttpsProxy))
+		}
+	}
 	cfg := applyCredentialsProviderOptions(append(defaults, options...))
 	cfg.requireHTTPS = !coreConfig.AllowInsecureEndpoint
 	if !cfg.credentialSourceSet {
@@ -67,8 +88,8 @@ func GetAwsCredentialsProviderWithOptions(roleArn string, options ...Credentials
 	return newAwsCredentialsProvider(cfg)
 }
 
-// Normalize interfaces containing a typed nil before using a source or its result.
-func nonNilCredential[T any](source T) T {
+// 将接口中的带类型 nil 归一化，以便凭据源和 HTTP 客户端使用相同的判空规则。
+func nonNilInterface[T any](source T) T {
 	value := reflect.ValueOf(source)
 	switch value.Kind() {
 	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
