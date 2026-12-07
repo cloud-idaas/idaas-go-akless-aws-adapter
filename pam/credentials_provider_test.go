@@ -227,7 +227,9 @@ func stsResponseBody(t *testing.T, expiration string) []byte {
 
 func newTestProvider(t *testing.T, httpFn func(callNo int, ctx context.Context, req *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error), options ...CredentialsProviderOption) (*IDaaSPamAwsCredentialsProvider, *fakeHttpClient, *fakeOidcTokenProvider) {
 	t.Helper()
+	hc := &fakeHttpClient{next: httpFn}
 	defaults := []CredentialsProviderOption{
+		WithHttpClient(hc),
 		WithRoleArn("arn:aws:iam::123456789012:role/test-role"),
 		WithIdaasInstanceId("eiam_inst_test"),
 		WithDeveloperApiEndpoint("https://developerapi.example.com"),
@@ -237,8 +239,6 @@ func newTestProvider(t *testing.T, httpFn func(callNo int, ctx context.Context, 
 	if err != nil {
 		t.Fatalf("NewIDaaSPamAwsCredentialsProvider: %v", err)
 	}
-	hc := &fakeHttpClient{next: httpFn}
-	p.httpClient = hc
 	oidc := p.oidcTokenProvider.(*fakeOidcTokenProvider)
 	return p, hc, oidc
 }
@@ -491,10 +491,14 @@ func TestParseUTCDateFormats(t *testing.T) {
 
 func TestNormalizeEndpoint(t *testing.T) {
 	cases := map[string]string{
-		"api.example.com":          "https://api.example.com",
-		"https://api.example.com/": "https://api.example.com",
-		"http://api.example.com":   "http://api.example.com",
-		"":                         "",
+		"api.example.com":           "https://api.example.com",
+		" api.example.com ":         "https://api.example.com",
+		"api.example.com:0":         "",
+		"\thttps://api.example.com": "",
+		"https://api.example.com\n": "",
+		"https://api.example.com/":  "https://api.example.com",
+		"http://api.example.com":    "http://api.example.com",
+		"":                          "",
 	}
 	for in, want := range cases {
 		if got := normalizeEndpoint(in); got != want {
@@ -603,5 +607,144 @@ func TestRetrieveRejectsExpiredCredentialWhenRefreshUnavailable(t *testing.T) {
 	}
 	if credential.AccessKeyID != "" || credential.SecretAccessKey != "" || credential.SessionToken != "" || credential.CanExpire {
 		t.Fatal("Retrieve returned a nonzero credential on error")
+	}
+}
+
+type sharedPamClient struct {
+	fakeHttpClient
+	closed bool
+}
+
+func (c *sharedPamClient) CloseIdleConnections() { c.closed = true }
+
+func TestWithHttpClientOwnership(t *testing.T) {
+	opts := []CredentialsProviderOption{
+		WithRoleArn("role"), WithIdaasInstanceId("instance"),
+		WithDeveloperApiEndpoint("https://pam.example.test"),
+		WithOidcTokenProvider(&fakeOidcTokenProvider{token: "fixture"}),
+	}
+	for _, option := range []CredentialsProviderOption{WithHttpClient(nil), WithHttpClient((*sharedPamClient)(nil))} {
+		p, err := NewIDaaSPamAwsCredentialsProvider(append(opts, option)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if client, ok := p.httpClient.(*sdkhttp.DefaultHttpClient); !ok || p.ownedClient != client {
+			t.Fatal("nil 客户端应回退到 Provider 管理的默认客户端")
+		}
+		if err := p.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := &sharedPamClient{}
+	body := stsResponseBody(t, time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
+	shared.next = func(_ int, _ context.Context, _ *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
+		return &sdkdomain.HttpResponse{StatusCode: 200, Body: body}, nil
+	}
+	for i := 0; i < 2; i++ {
+		p, err := NewIDaaSPamAwsCredentialsProvider(append(opts, WithHttpClient(shared))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Retrieve(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Close(); err != nil {
+			t.Fatalf("重复关闭失败：%v", err)
+		}
+		if shared.closed {
+			t.Fatal("Provider 关闭了调用方持有的 HTTP 客户端")
+		}
+	}
+	if shared.callCount() != 2 {
+		t.Fatalf("共享客户端请求次数 = %d", shared.callCount())
+	}
+}
+
+func TestInjectedHTTPClientReturningNoResponse(t *testing.T) {
+	p, _, _ := newTestProvider(t, func(int, context.Context, *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
+		return nil, nil
+	})
+	defer p.Close()
+	if _, err := p.GetCredentials(); !sdkerrors.HasCode(err, "HttpError") {
+		t.Fatalf("自定义客户端返回空响应，应得到 HttpError，实际为 %v", err)
+	}
+}
+
+type pausedOidcSource struct{ started, release chan struct{} }
+
+func (s *pausedOidcSource) GetOidcToken() (string, error) {
+	return s.GetOidcTokenWithContext(context.Background())
+}
+func (s *pausedOidcSource) GetOidcTokenWithContext(context.Context) (string, error) {
+	close(s.started)
+	<-s.release
+	return "fixture", nil
+}
+
+func TestClosePreventsPAMAfterPendingOIDC(t *testing.T) {
+	source := &pausedOidcSource{make(chan struct{}), make(chan struct{})}
+	client := &fakeHttpClient{}
+	p, err := NewIDaaSPamAwsCredentialsProvider(WithDeveloperApiEndpoint("https://pam.invalid"), WithIdaasInstanceId("inst"), WithRoleArn("role"), WithOidcTokenProvider(source), WithHttpClient(client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := p.refreshCredential(context.Background()); done <- err }()
+	<-source.started
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.refreshCredential(context.Background()); !errors.Is(err, context.Canceled) || !sdkerrors.HasCode(err, sdkconstants.ClientRequestCanceled) {
+		t.Fatalf("关闭后刷新分类错误：%v", err)
+	}
+	close(source.release)
+	if err := <-done; !errors.Is(err, context.Canceled) || client.calls != 0 {
+		t.Fatalf("关闭后仍调用 PAM：%v，次数 %d", err, client.calls)
+	}
+}
+
+func TestCloseCancelsOwnedPAMTransport(t *testing.T) {
+	started, released := make(chan struct{}), make(chan struct{})
+	canceled := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-released:
+		}
+	}))
+	defer server.Close()
+	defer close(released)
+	p, err := NewIDaaSPamAwsCredentialsProvider(WithDeveloperApiEndpoint(server.URL), WithIdaasInstanceId("instance"), WithRoleArn("role"), WithOidcTokenProvider(&fakeOidcTokenProvider{token: "fixture"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { _, err := p.GetCredentials(); result <- err }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("PAM 请求未到达服务器")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- p.Close() }()
+	for _, done := range []chan error{closed, result} {
+		select {
+		case err := <-done:
+			if done == closed && err != nil || done == result && !sdkerrors.HasCode(err, sdkconstants.ClientRequestCanceled) {
+				t.Fatalf("关闭或取值返回意外结果：%v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("关闭未及时取消在途请求")
+		}
+	}
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("服务端未观察到请求取消")
 	}
 }

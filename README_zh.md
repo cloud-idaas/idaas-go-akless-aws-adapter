@@ -35,7 +35,8 @@ IDaaS（身份即服务）AKless AWS 适配器的 Go SDK —— 通过 IDaaS PAM
 
 - Go >= 1.22。生产环境请使用仍受支持且已安装安全补丁的 Go 版本。
 - 依赖：
-  - github.com/cloud-idaas/idaas-go-core-sdk v0.1.0-beta.4
+  - 本分支依赖 Go Core `v0.1.1-beta.0` 提供的 `factory.GetProxyConfig` 和 `http.NewDefaultHttpClientWithProxy`。本地联调可用 Go workspace 引入两个 SDK 模块；公开的 `v0.1.0-beta.4` 尚未包含这些接口。
+  - 凭据缓存通过 Core 的 `CacheError.Is` 识别带刷新失败原因的过期错误。覆盖依赖或更新 vendor 时，请保持与所声明 Core 版本一致。
   - github.com/aws/aws-sdk-go-v2
 
 ## 安装
@@ -62,15 +63,10 @@ go get github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam
 
    ```go
    import (
-       idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
        "github.com/cloud-idaas/idaas-go-core-sdk/factory"
    )
 
-   cfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-   if err != nil {
-       log.Fatalf("加载 IDaaS 配置失败: %v", err)
-   }
-   if err := factory.InitWithConfig(cfg); err != nil {
+   if err := factory.Init(); err != nil {
        log.Fatalf("初始化 IDaaS 失败: %v", err)
    }
    ```
@@ -96,27 +92,33 @@ import (
     "log"
 
     "github.com/cloud-idaas/idaas-go-akless-aws-adapter/pam"
-    idaasconfig "github.com/cloud-idaas/idaas-go-core-sdk/config"
     "github.com/cloud-idaas/idaas-go-core-sdk/factory"
     awsconfig "github.com/aws/aws-sdk-go-v2/config"
     "github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func main() {
-    // 1. 初始化 IDaaS Core SDK
-    idaasCfg, err := idaasconfig.NewConfigReader().LoadWithPriority("")
-    if err != nil {
-        log.Fatalf("加载 IDaaS 配置失败: %v", err)
+    if err := run(); err != nil {
+        log.Fatal(err)
     }
-    if err := factory.InitWithConfig(idaasCfg); err != nil {
-        log.Fatalf("初始化 IDaaS 失败: %v", err)
+}
+
+func run() error {
+    // 1. 初始化 IDaaS Core SDK
+    if err := factory.Init(); err != nil {
+        return fmt.Errorf("初始化 IDaaS 失败: %w", err)
     }
 
     // 2. 创建 AWS 凭证提供器
     awsProvider, err := pam.GetAwsCredentialsProviderWithOptions("your-role-arn", pam.WithDurationSeconds(1800))
     if err != nil {
-        log.Fatalf("创建凭证提供器失败: %v", err)
+        return fmt.Errorf("创建凭证提供器失败: %w", err)
     }
+    defer func() {
+        if err := awsProvider.Close(); err != nil {
+            log.Printf("Close AWS credentials provider: %v", err)
+        }
+    }()
 
     // 3. 创建 AWS SDK 配置
     cfg, err := awsconfig.LoadDefaultConfig(context.TODO(),
@@ -124,7 +126,7 @@ func main() {
         awsconfig.WithRegion("us-east-1"),
     )
     if err != nil {
-        log.Fatalf("加载 AWS 配置失败: %v", err)
+        return fmt.Errorf("加载 AWS 配置失败: %w", err)
     }
 
     // 让 PAM 的提前刷新和失败策略在每次签名时生效。
@@ -134,11 +136,12 @@ func main() {
     s3Client := s3.NewFromConfig(cfg)
     output, err := s3Client.ListBuckets(context.TODO(), &s3.ListBucketsInput{})
     if err != nil {
-        log.Fatalf("列举 bucket 失败: %v", err)
+        return fmt.Errorf("列举 bucket 失败: %w", err)
     }
     for _, bucket := range output.Buckets {
         fmt.Println(*bucket.Name)
     }
+    return nil
 }
 ```
 
@@ -149,9 +152,13 @@ func main() {
 | 函数 | 返回类型 | 描述 |
 |------|----------|------|
 | `pam.GetAwsCredentialsProvider(roleArn)` | `(*IDaaSPamAwsCredentialsProvider, error)` | 使用 Core SDK 工厂配置创建凭证提供器 |
-| `pam.GetAwsCredentialsProviderWithOptions(roleArn, options...)` | `(*IDaaSPamAwsCredentialsProvider, error)` | 在工厂默认值基础上配置 STS 有效期与刷新失败策略。 |
+| `pam.GetAwsCredentialsProviderWithOptions(roleArn, options...)` | `(*IDaaSPamAwsCredentialsProvider, error)` | 在工厂默认值基础上覆盖超时、TLS 校验、代理配置、STS 有效期与刷新失败策略。 |
 
-便捷工厂默认要求 HTTPS；开发环境使用 HTTP 须在初始化 Core 时显式启用 `allowInsecureEndpoint`。切换实例时需提供该实例的凭据源。只显式传入 nil 凭据源会返回配置错误。
+便捷工厂继承 Core 的 `httpConfiguration`（`connectTimeout`、`readTimeout`）与 `factory.GetProxyConfig()` 代理快照（`useHttpsProxy`/`httpsProxy`、`useEnvProxy` 或环境变量 `IDAAS_USE_HTTPS_PROXY`/`HTTPS_PROXY`）。默认要求 HTTPS；开发环境使用 HTTP 须在初始化 Core 时显式启用 `allowInsecureEndpoint`。切换实例时需提供该实例的凭据源。只显式传入 nil 凭据源会返回配置错误。
+
+使用环境代理时设置 `IDAAS_USE_HTTPS_PROXY=true` 和 `HTTPS_PROXY`。Core 忽略通用 `NO_PROXY` 规则，并对实例元数据地址（含 EC2 IPv6 地址）直连。默认 Core 客户端提供已解析的路由；自定义 Core 客户端自行管理路由；要让 PAM 复用其 CA、跟踪或连接池配置，请通过 `WithHttpClient` 显式传入该客户端。内置 PAM 客户端默认校验证书，只有显式传入 `WithUnsafeIgnoreSSLCert(true)` 才跳过校验；生产环境请保持证书校验开启。
+
+通过工厂创建时，省略 `WithUseEnvProxy` 即可保留继承的代理路由。传入 `WithUseEnvProxy(false)` 会清空继承的文件代理并选择直连，后续选项可通过启用显式代理并设置地址来恢复代理路由。
 
 ### IDaaSPamAwsCredentialsProvider
 
@@ -166,6 +173,7 @@ func main() {
 | `GetDeveloperApiEndpoint()` | `string` | 返回 Developer API 端点 |
 | `GetConnectTimeout()` | `int` | 返回连接超时时间（毫秒） |
 | `GetReadTimeout()` | `int` | 返回读取超时时间（毫秒） |
+| `Close()` | `error` | 释放空闲 HTTP 连接与缓存资源（幂等） |
 
 ### 构造函数（高级用法）
 
@@ -178,10 +186,14 @@ provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
     // pam.WithDurationSeconds(3600), // 可选，900 至 43200 秒。省略时使用服务端默认值。
     pam.WithConnectTimeout(5000),  // 可选，默认 5000ms
     pam.WithReadTimeout(10000),    // 可选，默认 10000ms
+    pam.WithUnsafeIgnoreSSLCert(false),
+    // pam.WithHttpsProxy("http://proxy.example.com:3128"),
 )
 ```
 
 多实例调用可传 `pam.WithCredentialProvider(coreProvider)`，直接使用 Core 的 `provider.IDaaSCredentialProvider`。若同时指定 OIDC 提供者，优先使用 OIDC 提供者，与选项顺序无关。
+
+注入 HTTP 客户端时，超时查询方法返回 Provider 的配置值，实际请求使用注入客户端的超时。所有使用方停止取证后再调用 `Close()`。
 
 ## User-Agent
 
@@ -196,6 +208,8 @@ provider, err := pam.NewIDaaSPamAwsCredentialsProvider(
 `LoadDefaultConfig` 会为传入的凭据提供者再建一层缓存。在创建服务客户端前设置 `cfg.Credentials = awsProvider`，这样仍由 PAM 决定何时刷新及传播错误。
 
 请勿将云 SDK 原生凭据对象整体格式化或序列化到日志中。
+
+可向构造函数或 `GetAwsCredentialsProviderWithOptions` 传入 `pam.WithHttpClient(client)`，在 PAM 请求中复用已有的 Core HTTP 客户端。调用方负责该客户端的生命周期、代理、TLS 和超时。省略此选项或传入 nil 时，Provider 创建并管理默认客户端。请为注入客户端设置超时，或向 `Retrieve` 传入有截止时间的上下文。返回 Core SDK 错误可保留详细传输分类；其他客户端错误使用通用诊断，避免暴露 URL 和凭据。
 
 以 PAM `accessCredentialExpiresAt` 和 STS `expiration` 中已提供字段的最早时间作为有效期。PAM 返回已过期凭据时，本次刷新以 `ExpiredPamCredential` 失败。`WithFailureMode(enums.FailureModeStrict)` 在等待刷新阶段传播错误，`FailureModeLenient` 允许在刷新失败时使用仍有效的缓存凭证。省略该选项时沿用原有策略。
 

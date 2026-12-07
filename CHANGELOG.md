@@ -1,11 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [v0.1.1-beta.1] (unreleased)
+
+Endpoints may have surrounding spaces. Strip control characters such as newlines and tabs from configuration files before passing endpoints to the provider.
 
 ### Added
 
 - Supply a Core credential provider with `WithCredentialProvider`. The AWS configuration example supports Go 1.22, and the S3 example uses service modules that require Go 1.24.
 - Request an optional PAM STS duration with `WithDurationSeconds`, including through `GetAwsCredentialsProviderWithOptions`.
+- Inherit Core `HttpConfiguration` timeouts and proxy settings resolved by the default Core client via `factory.GetProxyConfig()` in convenience factories; export `WithUnsafeIgnoreSSLCert`, `WithUseEnvProxy`, `WithUseHttpsProxy`, `WithHttpsProxy`, and `Close()`; retain sanitized detached SDK diagnostic causes on credential failures.
 
 ### Fixed
 
@@ -21,6 +24,8 @@
 
 ### Changed
 
-- Upgrade the required `idaas-go-core-sdk` version to `v0.1.0-beta.4`.
+- PAM verifies certificates by default. Only the adapter option can disable verification for its built-in client. Keep verification enabled in production. Explicit proxy routing requires both an enabled switch and a proxy URL.
+
+- Target Core `v0.1.1-beta.0` for the revised proxy configuration and transport error codes. Verify the published module from a clean consumer before tagging.
 - `GetOIDCToken()` is deprecated and returns an empty string. Obtain tokens directly from the configured Core credential provider when needed.
 - `WithFailureMode` configures STS refresh failures. The earlier PAM or STS expiration bounds credential validity. Missing required constructor options return Core `ConfigError`.
