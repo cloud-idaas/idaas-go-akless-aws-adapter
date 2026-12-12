@@ -6,7 +6,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.36.3
 	github.com/aws/aws-sdk-go-v2/config v1.29.9
 	github.com/cloud-idaas/idaas-go-akless-aws-adapter v0.0.0
-	github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0
+	github.com/cloud-idaas/idaas-go-core-sdk v0.1.2-beta.0
 )
 
 require (

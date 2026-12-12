@@ -24,6 +24,7 @@ import (
 	sdkerrors "github.com/cloud-idaas/idaas-go-core-sdk/errors"
 	sdkhttp "github.com/cloud-idaas/idaas-go-core-sdk/http"
 	"github.com/cloud-idaas/idaas-go-core-sdk/provider"
+	"github.com/cloud-idaas/idaas-go-core-sdk/retry"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
@@ -361,16 +362,16 @@ func (p *IDaaSPamAwsCredentialsProvider) GetCredentialsWithContext(ctx context.C
 	return &credential, nil
 }
 
-func (p *IDaaSPamAwsCredentialsProvider) executePam(ctx context.Context, request *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, error) {
+func (p *IDaaSPamAwsCredentialsProvider) executePam(ctx context.Context, request *sdkdomain.HttpRequest) (*sdkdomain.HttpResponse, retry.Metadata, error) {
 	// 自建客户端可等待传输退出；外部客户端可能在回调中调用 Close。
 	if p.requestGate != nil {
 		p.requestGate.RLock()
 		defer p.requestGate.RUnlock()
 	}
 	if err := p.lifecycle.Err(); err != nil {
-		return nil, err
+		return nil, retry.Metadata{}, err
 	}
-	return p.httpClient.ExecuteContext(ctx, request)
+	return sdkhttp.ExecuteContextWithRetryMetadata(p.httpClient, ctx, request)
 }
 
 func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) (*cache.RefreshResult[*domain.AwsStsCredential], error) {
@@ -411,19 +412,19 @@ func (p *IDaaSPamAwsCredentialsProvider) refreshCredential(ctx context.Context) 
 		QueryParams: queryParams,
 	}
 
-	httpResponse, err := p.executePam(ctx, httpRequest)
+	httpResponse, retryMetadata, err := p.executePam(ctx, httpRequest)
 	if lifecycleErr := p.lifecycle.Err(); lifecycleErr != nil {
 		return nil, canceledCredentialRequest(lifecycleErr)
 	}
 	if err != nil {
-		return nil, sdkerrors.NewCredentialError("HttpError", "failed to call PAM API", safeCredentialCause(err))
+		return nil, sdkerrors.WithRetryMetadata(sdkerrors.NewCredentialError("HttpError", "failed to call PAM API", safeCredentialCause(err)), retryMetadata)
 	}
 
 	if httpResponse == nil {
 		return nil, sdkerrors.NewCredentialError("HttpError", "PAM client returned no response", nil)
 	}
 	if !httpResponse.IsSuccess() {
-		return nil, pamAPIError(httpResponse)
+		return nil, sdkerrors.WithRetryMetadata(pamAPIError(httpResponse), retryMetadata)
 	}
 
 	var responseMap map[string]interface{}
@@ -518,7 +519,8 @@ var safeTransportMessages = map[string]string{
 }
 
 // safeCredentialCause 仅保留可安全公开的错误分类、请求 ID 和取消原因。
-func safeCredentialCause(err error) error {
+func safeCredentialCause(err error) (result error) {
+	defer func() { result = sdkerrors.CopyRetryMetadata(result, err) }()
 	const maxNodes = 32
 	nodes := []error{err}
 	var sentinelCause error

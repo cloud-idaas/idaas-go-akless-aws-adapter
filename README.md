@@ -35,7 +35,7 @@ Go SDK for IDaaS (Identity as a Service) AKless AWS Adapter — Enables AK-free 
 
 - Go >= 1.22. Use a supported, security-patched Go release for production.
 - Dependencies:
-  - This branch targets Core `v0.1.1-beta.0` for `factory.GetProxyConfig` and `http.NewDefaultHttpClientWithProxy`. For local testing, include both SDK modules in a Go workspace. The public `v0.1.0-beta.4` lacks these APIs.
+  - This branch targets Core `v0.1.2-beta.0` for `factory.GetProxyConfig` and `http.NewDefaultHttpClientWithProxy`. For local testing, include both SDK modules in a Go workspace. The public `v0.1.0-beta.4` lacks these APIs.
   - Credential caching relies on Core’s `CacheError.Is` to identify expired values with a refresh failure. Keep replacements and vendored copies consistent with the declared Core version.
   - github.com/aws/aws-sdk-go-v2
 

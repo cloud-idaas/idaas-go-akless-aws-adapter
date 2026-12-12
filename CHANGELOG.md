@@ -24,8 +24,10 @@ Endpoints may have surrounding spaces. Strip control characters such as newlines
 
 ### Changed
 
+- Use published Core `v0.1.2-beta.0` for coordinated credential refresh and bounded retry diagnostics.
+
 - PAM verifies certificates by default. Only the adapter option can disable verification for its built-in client. Keep verification enabled in production. Explicit proxy routing requires both an enabled switch and a proxy URL.
 
-- Target Core `v0.1.1-beta.0` for the revised proxy configuration and transport error codes. Verify the published module from a clean consumer before tagging.
+- Target Core `v0.1.2-beta.0` for the revised proxy configuration and transport error codes. Verify the published module from a clean consumer before tagging.
 - `GetOIDCToken()` is deprecated and returns an empty string. Obtain tokens directly from the configured Core credential provider when needed.
 - `WithFailureMode` configures STS refresh failures. The earlier PAM or STS expiration bounds credential validity. Missing required constructor options return Core `ConfigError`.

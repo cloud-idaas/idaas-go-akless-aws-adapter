@@ -7,7 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1
 	github.com/cloud-idaas/idaas-go-akless-aws-adapter v0.0.0
 	github.com/cloud-idaas/idaas-go-akless-aws-adapter/examples v0.0.0
-	github.com/cloud-idaas/idaas-go-core-sdk v0.1.1-beta.0
+	github.com/cloud-idaas/idaas-go-core-sdk v0.1.2-beta.0
 )
 
 require (
